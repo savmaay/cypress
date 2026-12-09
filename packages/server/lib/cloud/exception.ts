@@ -1,14 +1,14 @@
 import _ from 'lodash'
-import Bluebird from 'bluebird'
 import pkg from '@packages/root'
 import api from './api'
 import user from './user'
 import * as system from '../util/system'
 import { stripPath } from './strip_path'
+import { isReportingDisabled } from './reporting_disabled'
 
 const { serializeError } = require('serialize-error')
 
-export = {
+const exception = {
   /**
    * Safely serializes an error object to a string, handling circular references
    * and other non-serializable values that would cause JSON.stringify to throw.
@@ -65,13 +65,12 @@ export = {
   },
 
   async create (err: Error) {
-    if ((process.env['CYPRESS_INTERNAL_ENV'] !== 'production') ||
-       (process.env['CYPRESS_CRASH_REPORTS'] === '0')) {
+    if ((process.env['CYPRESS_INTERNAL_ENV'] !== 'production') || isReportingDisabled()) {
       return
     }
 
     try {
-      const [body, authToken] = await Bluebird.all([
+      const [body, authToken] = await Promise.all([
         this.getBody(err),
         this.getAuthToken(),
       ])
@@ -82,3 +81,5 @@ export = {
     }
   },
 }
+
+export default exception

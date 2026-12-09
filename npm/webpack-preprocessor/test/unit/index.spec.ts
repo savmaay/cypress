@@ -1,8 +1,10 @@
-import { expect, it, describe, beforeEach, vi, Mock } from 'vitest'
+import type { Mock } from 'vitest'
+import { expect, it, describe, beforeEach, vi } from 'vitest'
 import webpack from 'webpack'
 import Bluebird from 'bluebird'
 import preprocessor from '../../index'
 import { overrideSourceMaps } from '../../lib/typescript-overrides'
+import { getResolvedTypescriptVersion } from '../../lib/get-typescript'
 import EventEmitter from 'node:events'
 
 vi.mock('webpack')
@@ -10,6 +12,15 @@ vi.mock('webpack')
 vi.mock('../../lib/typescript-overrides', () => {
   return {
     overrideSourceMaps: vi.fn(),
+  }
+})
+
+vi.mock('../../lib/get-typescript', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../lib/get-typescript')>()
+
+  return {
+    ...actual,
+    getResolvedTypescriptVersion: vi.fn(actual.getResolvedTypescriptVersion),
   }
 })
 
@@ -82,7 +93,7 @@ describe('webpack preprocessor', function () {
     })
 
     it('defaultOptions are deeply cloned, preserving regexes', () => {
-      // @ts-expect-error
+      // @ts-expect-error - `test` is not on every member of the `module.rules` union
       expect(preprocessor.defaultOptions.webpackOptions.module.rules[0]?.test).toBeInstanceOf(RegExp)
     })
   })
@@ -228,7 +239,7 @@ describe('webpack preprocessor', function () {
 
       it('watches when shouldWatch is true', async function () {
         file.shouldWatch = true
-        // @ts-expect-error
+        // @ts-expect-error - `watch` is typed with only a callback, but webpack calls it with `(watchOptions, callback)`
         compilerApi.watch.mockImplementation((watchOptions, callback) => {
           callback(null, statsApi as unknown as webpack.Stats)
 
@@ -241,7 +252,7 @@ describe('webpack preprocessor', function () {
 
       it('includes watchOptions if provided', async function () {
         file.shouldWatch = true
-        // @ts-expect-error
+        // @ts-expect-error - `watch` is typed with only a callback, but webpack calls it with `(watchOptions, callback)`
         compilerApi.watch.mockImplementation((watchOptions, callback) => {
           callback(null, statsApi as unknown as webpack.Stats)
 
@@ -273,7 +284,7 @@ describe('webpack preprocessor', function () {
         let onWatchHandler: (err: Error | null, stats: webpack.Stats) => void
         let onCompile: () => void
 
-        // @ts-expect-error
+        // @ts-expect-error - `watch` is typed with only a callback, but webpack calls it with `(watchOptions, callback)`
         compilerApi.watch.mockImplementation((webpackOptions, callback: (err: Error | null, stats: webpack.Stats) => void) => {
           onWatchHandler = callback
 
@@ -317,7 +328,7 @@ describe('webpack preprocessor', function () {
 
       it('closes bundler when shouldWatch is true and `close` is emitted', async function () {
         file.shouldWatch = true
-        // @ts-expect-error
+        // @ts-expect-error - `watch` is typed with only a callback, but webpack calls it with `(watchOptions, callback)`
         compilerApi.watch.mockImplementation((watchOptions, callback) => {
           callback(null, statsApi as unknown as webpack.Stats)
 
@@ -428,7 +439,10 @@ describe('webpack preprocessor', function () {
     })
 
     describe('ts-loader', function () {
-      beforeEach(function () {
+      beforeEach(async function () {
+        const actual = await vi.importActual<typeof import('../../lib/get-typescript')>('../../lib/get-typescript')
+
+        vi.mocked(getResolvedTypescriptVersion).mockImplementation(actual.getResolvedTypescriptVersion)
         compilerApi.run.mockImplementation((callback) => {
           return callback(null, statsApi as unknown as webpack.Stats)
         })
@@ -443,6 +457,21 @@ describe('webpack preprocessor', function () {
           downlevelIteration: false,
         },
       ]
+
+      type TypeScriptVersionBehavior = 5 | 6
+
+      const expectedTsLoaderCompilerOptions = (
+        tsBehavior: TypeScriptVersionBehavior,
+        inputCompilerOptions: typeof COMPILER_PERMUTATIONS[number],
+      ) => {
+        return {
+          ...(inputCompilerOptions || {}),
+          sourceMap: true,
+          inlineSourceMap: false,
+          inlineSources: false,
+          ...(tsBehavior === 5 ? { downlevelIteration: true } : {}),
+        }
+      }
 
       // @see https://github.com/cypress-io/cypress/issues/32266
       it('matches ts-loader explicitly and does not add configuration if not ts-loader', async function () {
@@ -480,141 +509,169 @@ describe('webpack preprocessor', function () {
         }))
       })
 
-      // eslint-disable-next-line quotes
-      const TS_LOADER_NAMES = ['ts-loader', "ts-loader", 'foo/ts-loader/dist/index.js']
+      const TS_LOADER_NAMES = ['ts-loader', 'ts-loader', 'foo/ts-loader/dist/index.js']
 
-      COMPILER_PERMUTATIONS.forEach((compilerOptions) => {
-        TS_LOADER_NAMES.forEach((tsLoaderName) => {
-          describe(`sets Cypress overrides to compiler options when compiler options are ${compilerOptions ? 'defined' : 'undefined'} when`, function () {
-            it(`rules is an array of "use" objects with ${tsLoaderName}`, async function () {
-              const options = {
-                webpackOptions: {
-                  module: {
-                    rules: [
-                      {
-                        test: /\.tsx?$/,
-                        exclude: [/node_modules/],
-                        use: {
+      const runTsLoaderOverrideSuite = (versionLabel: string, tsBehavior: TypeScriptVersionBehavior) => {
+        describe(`when ${versionLabel}`, function () {
+          COMPILER_PERMUTATIONS.forEach((compilerOptions) => {
+            TS_LOADER_NAMES.forEach((tsLoaderName) => {
+              describe(`sets Cypress overrides to compiler options when compiler options are ${compilerOptions ? 'defined' : 'undefined'} when`, function () {
+                it(`rules is an array of "use" objects with ${tsLoaderName}`, async function () {
+                  const options = {
+                    webpackOptions: {
+                      module: {
+                        rules: [
+                          {
+                            test: /\.tsx?$/,
+                            exclude: [/node_modules/],
+                            use: {
+                              loader: tsLoaderName,
+                              options: {
+                                compilerOptions,
+                              },
+                            },
+                          },
+                        ],
+                      },
+                    },
+                  }
+
+                  await run(options)
+                  expect(webpack).toHaveBeenCalledWith(expect.objectContaining({
+                    module: {
+                      rules: [
+                        {
+                          test: /\.tsx?$/,
+                          exclude: [/node_modules/],
+                          use: {
+                            loader: tsLoaderName,
+                            options: {
+                              compilerOptions: expectedTsLoaderCompilerOptions(tsBehavior, compilerOptions),
+                            },
+                          },
+                        },
+                      ],
+                    },
+                  }))
+                })
+
+                it(`rules is an array of "use" array objects ${tsLoaderName}`, async function () {
+                  const options = {
+                    webpackOptions: {
+                      module: {
+                        rules: [
+                          {
+                            test: /\.tsx?$/,
+                            exclude: [/node_modules/],
+                            use: [{
+                              loader: tsLoaderName,
+                              options: {
+                                compilerOptions,
+                              },
+                            }],
+                          },
+                        ],
+                      },
+                    },
+                  }
+
+                  await run(options)
+                  expect(webpack).toHaveBeenCalledWith(expect.objectContaining({
+                    module: {
+                      rules: [
+                        {
+                          test: /\.tsx?$/,
+                          exclude: [/node_modules/],
+                          use: [{
+                            loader: tsLoaderName,
+                            options: {
+                              compilerOptions: expectedTsLoaderCompilerOptions(tsBehavior, compilerOptions),
+                            },
+                          }],
+                        },
+                      ],
+                    },
+                  }))
+                })
+
+                it(`rules is an array of "loader" objects ${tsLoaderName}`, async function () {
+                  const options = {
+                    webpackOptions: {
+                      module: {
+                        rules: [
+                          {
+                            test: /\.tsx?$/,
+                            exclude: [/node_modules/],
+                            loader: tsLoaderName,
+                            options: {
+                              compilerOptions,
+                            },
+                          },
+                        ],
+                      },
+                    },
+                  }
+
+                  await run(options)
+                  expect(webpack).toHaveBeenCalledWith(expect.objectContaining({
+                    module: {
+                      rules: [
+                        {
+                          test: /\.tsx?$/,
+                          exclude: [/node_modules/],
                           loader: tsLoaderName,
                           options: {
-                            compilerOptions,
+                            compilerOptions: expectedTsLoaderCompilerOptions(tsBehavior, compilerOptions),
                           },
                         },
-                      },
-                    ],
-                  },
-                },
-              }
-
-              await run(options)
-              expect(webpack).toHaveBeenCalledWith(expect.objectContaining({
-                module: {
-                  rules: [
-                    {
-                      test: /\.tsx?$/,
-                      exclude: [/node_modules/],
-                      use: {
-                        loader: tsLoaderName,
-                        options: {
-                          compilerOptions: {
-                            downlevelIteration: true,
-                            inlineSourceMap: false,
-                            inlineSources: false,
-                            sourceMap: true,
-                          },
-                        },
-                      },
+                      ],
                     },
-                  ],
-                },
-              }))
-            })
-
-            it(`rules is an array of "use" array objects ${tsLoaderName}`, async function () {
-              const options = {
-                webpackOptions: {
-                  module: {
-                    rules: [
-                      {
-                        test: /\.tsx?$/,
-                        exclude: [/node_modules/],
-                        use: [{
-                          loader: tsLoaderName,
-                          options: {
-                            compilerOptions,
-                          },
-                        }],
-                      },
-                    ],
-                  },
-                },
-              }
-
-              await run(options)
-              expect(webpack).toHaveBeenCalledWith(expect.objectContaining({
-                module: {
-                  rules: [
-                    {
-                      test: /\.tsx?$/,
-                      exclude: [/node_modules/],
-                      use: [{
-                        loader: tsLoaderName,
-                        options: {
-                          compilerOptions: {
-                            downlevelIteration: true,
-                            inlineSourceMap: false,
-                            inlineSources: false,
-                            sourceMap: true,
-                          },
-                        },
-                      }],
-                    },
-                  ],
-                },
-              }))
-            })
-
-            it(`rules is an array of "loader" objects ${tsLoaderName}`, async function () {
-              const options = {
-                webpackOptions: {
-                  module: {
-                    rules: [
-                      {
-                        test: /\.tsx?$/,
-                        exclude: [/node_modules/],
-                        loader: tsLoaderName,
-                        options: {
-                          compilerOptions,
-                        },
-                      },
-                    ],
-                  },
-                },
-              }
-
-              await run(options)
-              expect(webpack).toHaveBeenCalledWith(expect.objectContaining({
-                module: {
-                  rules: [
-                    {
-                      test: /\.tsx?$/,
-                      exclude: [/node_modules/],
-                      loader: tsLoaderName,
-                      options: {
-                        compilerOptions: {
-                          downlevelIteration: true,
-                          inlineSourceMap: false,
-                          inlineSources: false,
-                          sourceMap: true,
-                        },
-                      },
-                    },
-                  ],
-                },
-              }))
+                  }))
+                })
+              })
             })
           })
         })
+      }
+
+      describe('TypeScript is below 6', function () {
+        beforeEach(function () {
+          vi.mocked(getResolvedTypescriptVersion).mockReturnValue('5.4.5')
+        })
+
+        runTsLoaderOverrideSuite('TypeScript is below 6', 5)
+      })
+
+      describe('TypeScript is 6 or newer', function () {
+        beforeEach(function () {
+          vi.mocked(getResolvedTypescriptVersion).mockReturnValue('6.0.2')
+        })
+
+        runTsLoaderOverrideSuite('TypeScript is 6 or newer', 6)
+      })
+
+      describe('TypeScript 6 pre-release', function () {
+        beforeEach(function () {
+          vi.mocked(getResolvedTypescriptVersion).mockReturnValue('6.0.0-beta')
+        })
+
+        runTsLoaderOverrideSuite('TypeScript 6 pre-release', 6)
+      })
+
+      describe('TypeScript version cannot be resolved', function () {
+        beforeEach(function () {
+          vi.mocked(getResolvedTypescriptVersion).mockReturnValue(null)
+        })
+
+        runTsLoaderOverrideSuite('TypeScript version cannot be resolved', 6)
+      })
+
+      describe('TypeScript version string is not valid semver', function () {
+        beforeEach(function () {
+          vi.mocked(getResolvedTypescriptVersion).mockReturnValue('not-a-semver-version')
+        })
+
+        runTsLoaderOverrideSuite('TypeScript version string is not valid semver', 6)
       })
     })
   })

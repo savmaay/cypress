@@ -1,3 +1,49 @@
+# [@[secure]/vite-dev-server-v8.0.0](https://github.com/[secure]-io/[secure]/compare/@[secure]/vite-dev-server-v7.3.4...@[secure]/vite-dev-server-v8.0.0) (2026-08-26)
+
+
+### breaking
+
+* **vite-dev-server:** remove Vite 5–7 CT support; require Vite 8+ ([be7ca3a](https://github.com/[secure]-io/[secure]/commit/be7ca3a3cca6855fe6f745ce9bd4817aa8b7de41))
+
+
+### BREAKING CHANGES
+
+* **vite-dev-server:** Component [secure] with @[secure]/vite-dev-server requires Vite 8 or newer. Vite 5–7 are unsupported. When the installed version is too old, getVite throws ViteVersionNotSupportedError.
+
+getVite resolves the published ESM entry only (the separate CJS build is no longer published as of Vite 7). @[secure]/vite-dev-server upgrades Vitest from v2 to v3.
+
+System tests and launchpad e2e are updated for Vite 8–only CT and outdated-dependency scenarios (including React + Vite and Vue fixtures). Knip, scaffold-config, and README/AGENTS copy are aligned with Vite 8–only support.
+
+Review follow-ups: remove dead optimizeDeps.rolldownOptions plugin shaped for the pre–Vite 8 esbuild API; drop unused esbuild from @[secure]/vite-dev-server; remove stale knip ignore; tighten AGENTS.md, devServer, and getVite comments; fix scaffold-config README Vue + Vite adapter row.
+
+# [@cypress/vite-dev-server-v7.3.4](https://github.com/cypress-io/cypress/compare/@cypress/vite-dev-server-v7.3.3...@cypress/vite-dev-server-v7.3.4) (2026-07-06)
+
+# [@cypress/vite-dev-server-v7.3.3](https://github.com/cypress-io/cypress/compare/@cypress/vite-dev-server-v7.3.2...@cypress/vite-dev-server-v7.3.3) (2026-05-20)
+
+# [@cypress/vite-dev-server-v7.3.2](https://github.com/cypress-io/cypress/compare/@cypress/vite-dev-server-v7.3.1...@cypress/vite-dev-server-v7.3.2) (2026-05-09)
+
+
+### Bug Fixes
+
+* **vite-dev-server:** exclude CT specs from Vite 8 JSX refresh ([#33751](https://github.com/cypress-io/cypress/issues/33751)) ([d9b2be4](https://github.com/cypress-io/cypress/commit/d9b2be464b382d1337c21e2aa48db8a479ea01f4)), closes [#33750](https://github.com/cypress-io/cypress/issues/33750)
+* **vite-dev-server:** warm up module graph before signaling ready ([#33755](https://github.com/cypress-io/cypress/issues/33755)) ([884c4e7](https://github.com/cypress-io/cypress/commit/884c4e741744ffb4f19c2a52991cf05f2671f1ca))
+
+# [@cypress/vite-dev-server-v7.3.1](https://github.com/cypress-io/cypress/compare/@cypress/vite-dev-server-v7.3.0...@cypress/vite-dev-server-v7.3.1) (2026-04-20)
+
+
+### Bug Fixes
+
+* (vite-dev-server) wait for support file ([#33487](https://github.com/cypress-io/cypress/issues/33487)) ([f652605](https://github.com/cypress-io/cypress/commit/f652605d31877666ac5f9bbc7258c4f88f987795))
+
+# [@cypress/vite-dev-server-v7.3.0](https://github.com/cypress-io/cypress/compare/@cypress/vite-dev-server-v7.2.1...@cypress/vite-dev-server-v7.3.0) (2026-04-16)
+
+
+### Features
+
+* support vite 8 for component testing ([#33580](https://github.com/cypress-io/cypress/issues/33580)) ([acf1eef](https://github.com/cypress-io/cypress/commit/acf1eef15c654af212152720d748c80d85ce8b0d))
+
+# [@cypress/vite-dev-server-v7.2.1](https://github.com/cypress-io/cypress/compare/@cypress/vite-dev-server-v7.2.0...@cypress/vite-dev-server-v7.2.1) (2026-03-16)
+
 # [@cypress/vite-dev-server-v7.2.0](https://github.com/cypress-io/cypress/compare/@cypress/vite-dev-server-v7.1.0...@cypress/vite-dev-server-v7.2.0) (2026-01-22)
 
 

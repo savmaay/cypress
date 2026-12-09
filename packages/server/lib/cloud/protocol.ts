@@ -1,4 +1,3 @@
-import base64url from 'base64url'
 import Database from 'better-sqlite3'
 import fetch from 'cross-fetch'
 import crypto from 'crypto'
@@ -68,7 +67,7 @@ export class ProtocolManager implements ProtocolManagerShape {
   }
 
   async prepareProtocol (script: string, options: ProtocolManagerOptions) {
-    this._captureHash = base64url.fromBase64(crypto.createHash('SHA256').update(script).digest('base64'))
+    this._captureHash = crypto.createHash('SHA256').update(script).digest('base64url')
 
     debug('preparing protocol via script')
 
@@ -102,6 +101,9 @@ export class ProtocolManager implements ProtocolManagerShape {
     debug('setting up protocol')
 
     try {
+      // Cleanup the previous protocol
+      this.cleanup()
+
       if (!this.AppCaptureProtocol || !this.options) {
         throw new Error('Cannot setup protocol without a prepared protocol')
       }
@@ -126,11 +128,15 @@ export class ProtocolManager implements ProtocolManagerShape {
   }
 
   async connectToBrowser (cdpClient: CDPClient) {
-    // Wrap the cdp client listeners so that we can be notified of any errors that may occur
+    // Keyed by event name then by original listener so that the same function
+    // registered for multiple events doesn't collide and leak wrappers.
+    const listenerMap = new Map<string, Map<(event: any) => void, (event: any) => Promise<void>>>()
+
     const newCdpClient: CDPClient = {
       ...cdpClient,
       on: (event, listener) => {
-        cdpClient.on(event, async (message) => {
+        // Wrap the cdp client listeners so that we can be notified of any errors that may occur
+        const wrapper = async (message) => {
           try {
             await listener(message)
           } catch (error) {
@@ -141,7 +147,26 @@ export class ProtocolManager implements ProtocolManagerShape {
               throw error
             }
           }
-        })
+        }
+
+        if (!listenerMap.has(event)) {
+          listenerMap.set(event, new Map())
+        }
+
+        listenerMap.get(event)!.set(listener, wrapper)
+        cdpClient.on(event, wrapper)
+      },
+      off: (event, listener) => {
+        const eventListeners = listenerMap.get(event)
+        const wrapper = eventListeners?.get(listener)
+
+        if (wrapper) {
+          cdpClient.off(event, wrapper)
+          eventListeners!.delete(listener)
+          if (eventListeners!.size === 0) {
+            listenerMap.delete(event)
+          }
+        }
       },
     }
 
@@ -163,10 +188,14 @@ export class ProtocolManager implements ProtocolManagerShape {
     this._errors = []
 
     try {
+      const beforeSpecStartedAt = performance.now() + performance.timeOrigin
+
       this._beforeSpec(spec)
+
+      debug('beforeSpec for %s completed in %dms', spec.name, (performance.now() + performance.timeOrigin) - beforeSpecStartedAt)
     } catch (error) {
       // Clear out protocol since we will not have a valid state when spec has failed
-      this._protocol = undefined
+      this.cleanup()
 
       if (CAPTURE_ERRORS) {
         this.captureError({ captureMethod: 'beforeSpec', fatal: true, error, args: [spec], runnableId: this._runnableId })
@@ -186,7 +215,7 @@ export class ProtocolManager implements ProtocolManagerShape {
     debug('connecting to database at %s', dbPath)
 
     const db = Database(dbPath, {
-      nativeBinding: path.join(require.resolve('better-sqlite3/build/Release/better_sqlite3.node')),
+      nativeBinding: path.join(path.dirname(require.resolve('better-sqlite3/package.json')), 'build', 'Release', 'better_sqlite3.node'),
       verbose: debugVerbose,
     })
 
@@ -394,7 +423,7 @@ export class ProtocolManager implements ProtocolManagerShape {
    */
   private captureError (error: ProtocolError) {
     if (this.options?.mode === 'studio') {
-      this.dispatchErrors([error], {
+      void this.dispatchErrors([error], {
         osName: os.platform(),
         projectSlug: this.options?.projectId,
         specName: this._specName,
@@ -491,6 +520,11 @@ export class ProtocolManager implements ProtocolManagerShape {
     this._specName = undefined
     this._runId = undefined
     this._errors = []
+    this.cleanup()
+  }
+
+  cleanup (): void {
+    this.invokeSync('cleanup', { isEssential: false })
     this._protocol = undefined
   }
 
@@ -505,7 +539,7 @@ export class ProtocolManager implements ProtocolManagerShape {
 
     try {
       // @ts-expect-error - TS not associating the method & args properly, even though we know it's correct
-      return this._protocol[method].apply(this._protocol, args)
+      return this._protocol[method](...args)
     } catch (error) {
       if (CAPTURE_ERRORS) {
         this.captureError({ captureMethod: method, fatal: isEssential, error, args, runnableId: this._runnableId })
@@ -526,7 +560,7 @@ export class ProtocolManager implements ProtocolManagerShape {
 
     try {
       // @ts-expect-error - TS not associating the method & args properly, even though we know it's correct
-      return await this._protocol[method].apply(this._protocol, args)
+      return await this._protocol[method](...args)
     } catch (error) {
       if (CAPTURE_ERRORS) {
         this.captureError({ captureMethod: method, fatal: isEssential, error, args, runnableId: this._runnableId })

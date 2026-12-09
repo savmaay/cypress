@@ -4,7 +4,6 @@ import { devServer as cypressWebpackDevServer } from '@cypress/webpack-dev-serve
 
 export const baseConfig: Cypress.ConfigOptions = {
   projectId: 'ypt4pf',
-  experimentalMemoryManagement: true,
   experimentalWebKitSupport: true,
   env: {
     CI: process.env.CI,
@@ -25,9 +24,9 @@ export const baseConfig: Cypress.ConfigOptions = {
     configFile: '../../mocha-reporter-config.json',
   },
   e2e: {
-    experimentalPromptCommand: true,
     experimentalOriginDependencies: true,
     experimentalModifyObstructiveThirdPartyCode: true,
+    removeSRIAttributes: true,
     setupNodeEvents: (on, config) => {
       on('task', {
         log (message) {
@@ -55,4 +54,16 @@ export const baseConfig: Cypress.ConfigOptions = {
   },
 }
 
-export default defineConfig(baseConfig)
+// these need the experimental driver, which CYPRESS_INTERNAL_EXPERIMENTAL_DRIVER turns on for the whole run, so cypress.config-experimentalDriver.ts runs them
+export const EXPERIMENTAL_DRIVER_SPECS = [
+  'cypress/e2e/e2e/remote_cross_origin/**/*.cy.ts',
+  'cypress/e2e/cy/experimental_driver_{agents,aut_window,clock,commands,frames,isolation,isolation_dialogs,tabs}.cy.ts',
+]
+
+export default defineConfig({
+  ...baseConfig,
+  e2e: {
+    ...baseConfig.e2e,
+    excludeSpecPattern: EXPERIMENTAL_DRIVER_SPECS,
+  },
+})

@@ -1,7 +1,14 @@
 import React from 'react'
 import { useScrollIntoView } from './useScrollIntoView'
-import { AppState } from './app-state'
+import type { AppState } from './app-state'
 import scroller from './scroller'
+
+// The hook queues its requestAnimationFrame in the effect that marks it mounted,
+// so a frame queued after that runs after the hook's callback
+const afterHookAnimationFrame = () => {
+  cy.get('[data-cy="mounted-status"]').should('have.text', 'mounted')
+  cy.window().then((win) => new Cypress.Promise<void>((resolve) => win.requestAnimationFrame(() => resolve())))
+}
 
 // Test component to render the hook
 const TestComponent = ({ appState, testState, isStudioActive }: {
@@ -41,6 +48,7 @@ describe('useScrollIntoView', () => {
       scrollHeight: 900,
       scrollTop: 0,
       addEventListener: cy.stub(),
+      removeEventListener: cy.stub(),
     } as unknown as Element
 
     // Set the container on the scroller
@@ -87,8 +95,6 @@ describe('useScrollIntoView', () => {
       />,
     )
 
-    // Wait for requestAnimationFrame to execute
-    cy.wait(50)
     cy.get('@scrollIntoViewSpy').should('have.been.called')
   })
 
@@ -106,8 +112,6 @@ describe('useScrollIntoView', () => {
       />,
     )
 
-    // Wait for requestAnimationFrame to execute
-    cy.wait(50)
     cy.get('@scrollIntoViewSpy').should('have.been.called')
   })
 
@@ -125,8 +129,7 @@ describe('useScrollIntoView', () => {
       />,
     )
 
-    // Wait for requestAnimationFrame to execute
-    cy.wait(50)
+    afterHookAnimationFrame()
     cy.get('@scrollIntoViewSpy').should('not.have.been.called')
   })
 
@@ -145,8 +148,7 @@ describe('useScrollIntoView', () => {
       />,
     )
 
-    // Wait for requestAnimationFrame to execute
-    cy.wait(50)
+    afterHookAnimationFrame()
     cy.get('@scrollIntoViewSpy').should('not.have.been.called')
   })
 
@@ -164,8 +166,7 @@ describe('useScrollIntoView', () => {
       />,
     )
 
-    // Wait for requestAnimationFrame to execute
-    cy.wait(50)
+    afterHookAnimationFrame()
     cy.get('@scrollIntoViewSpy').should('not.have.been.called')
   })
 
@@ -234,8 +235,6 @@ describe('useScrollIntoView', () => {
         />,
       )
 
-      // Wait for requestAnimationFrame to execute
-      cy.wait(50)
       cy.get('@scrollIntoViewSpy').should('have.been.called')
     })
   })
@@ -267,8 +266,6 @@ describe('useScrollIntoView', () => {
       />,
     )
 
-    // Wait for requestAnimationFrame to execute
-    cy.wait(50)
     cy.get('@scrollIntoViewSpy').should('have.been.called')
 
     // Verify it was called with the correct element
@@ -291,8 +288,6 @@ describe('useScrollIntoView', () => {
       />,
     )
 
-    // Wait for requestAnimationFrame to execute
-    cy.wait(50)
     cy.get('@scrollIntoViewSpy').should('have.been.called')
   })
 
@@ -310,8 +305,6 @@ describe('useScrollIntoView', () => {
       />,
     )
 
-    // Wait for requestAnimationFrame to execute
-    cy.wait(50)
     cy.get('@scrollIntoViewSpy').should('have.been.called') // Should be called because isRunning is true
   })
 })

@@ -99,6 +99,20 @@ describe('formattedMessage', () => {
 
       expect(result).to.equal('My Custom Message: expected <strong>abcdef</strong> to equal <strong>abcdef</strong>')
     })
+
+    it('escapes HTML in unwrapped trailing clause (sinon calledWith args)', () => {
+      const specialMessage = 'expected method to have been called once with <svg viewBox="0 0 10 10"></svg>'
+      const result = formattedMessage(specialMessage, 'assert')
+
+      expect(result).to.equal('expected method to have been called once with &lt;svg viewBox=&quot;0 0 10 10&quot;&gt;&lt;/svg&gt;')
+    })
+
+    it('escapes HTML in unwrapped subject clause', () => {
+      const specialMessage = 'expected <img onerror=x> to be visible'
+      const result = formattedMessage(specialMessage, 'assert')
+
+      expect(result).to.equal('expected &lt;img onerror=x&gt; to be visible')
+    })
   })
 
   describe('when command that accepts url', () => {
@@ -121,6 +135,13 @@ describe('formattedMessage', () => {
       const result = formattedMessage(specialMessage, 'origin')
 
       expect(result).to.equal('http://www.test.com/__Path__99~~path~~')
+    })
+
+    it('escapes HTML in url messages', () => {
+      const specialMessage = 'http://www.test.com/?q=<b>&r=1 -> http://www.test.com/<b>'
+      const result = formattedMessage(specialMessage, 'visit')
+
+      expect(result).to.equal('http://www.test.com/?q=&lt;b&gt;&amp;r=1 -&gt; http://www.test.com/&lt;b&gt;')
     })
   })
 

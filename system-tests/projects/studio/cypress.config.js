@@ -1,4 +1,10 @@
 module.exports = {
-  'allowCypressEnv': false,
-  'experimentalStudio': true,
+  projectId: 'n69px6',
+  e2e: {},
+  component: {
+    devServer: {
+      framework: 'react',
+      bundler: 'webpack',
+    },
+  },
 }

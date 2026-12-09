@@ -7,8 +7,9 @@ import * as cyIcons from '@packages/icons'
 import * as savedState from '../saved_state'
 import menu from '../gui/menu'
 import * as Windows from '../gui/windows'
+import { GracefulExit } from '../util/graceful-exit'
 import { makeGraphQLServer } from '@packages/data-context/graphql/makeGraphQLServer'
-import { globalPubSub, getCtx, clearCtx } from '@packages/data-context'
+import { globalPubSub, getCtx } from '@packages/data-context'
 import { telemetry } from '@packages/telemetry'
 
 // tslint:disable-next-line no-implicit-dependencies - electron dep needs to be defined
@@ -19,6 +20,9 @@ import debugLib from 'debug'
 import { getPathToDesktopIndex } from '@packages/resolve-dist'
 
 const debug = debugLib('cypress:server:interactive')
+
+// Must match CYPRESS_OPEN_READY_MESSAGE in cli/lib/exec/spawn.ts
+const CYPRESS_OPEN_READY_MESSAGE = 'Cypress is ready'
 
 const isDev = () => {
   return Boolean(process.env['CYPRESS_INTERNAL_ENV'] === 'development')
@@ -59,13 +63,10 @@ export = {
       // different color.
       backgroundColor: 'white',
 
-      // Dimensions of the Electron window on initial launch.
-      // Because we are migrating users that may have
-      // a width smaller than the min dimensions, we will
-      // force the dimensions to be within the minimum bounds.
-      //
-      // Doing this before launch (instead of relying on minW + minH)
-      // prevents the window from jumping.
+      // Dimensions of the Electron window on initial launch. A saved size can
+      // be smaller than the minimum, so force the dimensions within bounds
+      // before launch (instead of relying on minW + minH) to stop the window
+      // from jumping.
       width: chooseDimensions({
         preferred: preferredWidth,
         minimum: minWidth,
@@ -111,7 +112,10 @@ export = {
       },
     }
 
-    return _.extend(common, this.platformArgs())
+    const args = _.extend(common, this.platformArgs())
+
+    // Applied after the platform args, which set `show: true`
+    return getCtx()?.isHeadless ? { ...args, show: false, keepHidden: true } : args
   },
 
   platformArgs () {
@@ -126,7 +130,6 @@ export = {
         show: true,
         frame: true,
         transparent: false,
-        // @ts-ignore
         icon: image.createFromPath(cyIcons.getPathToIcon('icon_64x64.png')),
       },
     }
@@ -173,43 +176,33 @@ export = {
       makeGraphQLServer(),
     ])
 
-    // Before the electron app quits, we interrupt and ensure the current
-    // DataContext is completely destroyed prior to quitting the process.
-    // Parts of the DataContext teardown are asynchronous, particularly the
-    // closing of open file watchers, and not awaiting these can cause
-    // the electron process to throw.
+    // Ctrl+C (SIGINT) on macOS/Unix is routed to app.quit() in Electron; the
+    // Node process.on('SIGINT') path often does not run. Use before-quit (not
+    // will-quit), which still fires for that quit path.
+    // The dev Node launcher relays SIGINT to this process and must not exit first
+    // or quit lifecycle never completes (see cypress runElectron + GracefulExit.detachProcessSignalHandlers).
     // https://github.com/cypress-io/cypress/issues/22026
 
-    app.once('will-quit', (event: Electron.Event) => {
-      // We must call synchronously call preventDefault on the will-quit event
-      // to halt the current quit lifecycle
+    app.on('before-quit', async (event: Electron.Event) => {
       event.preventDefault()
-
-      debug('clearing DataContext prior to quit')
-
-      // We use setImmediate to guarantee that app.quit will be called asynchronously;
-      // synchronously calling app.quit in the will-quit handler prevent the subsequent
-      // close from occurring
       setImmediate(async () => {
         try {
-          await clearCtx()
+          await GracefulExit.exitGracefully(0)
         } catch (e) {
-          // Silently handle clearCtx errors, we still need to quit the app
-          debug(`DataContext cleared with error: ${e?.message}`)
+          debug(`graceful exit errored during quit: ${(e as Error)?.message}`)
+          process.exit(1)
         }
-
-        debug('DataContext cleared, quitting app')
-
-        telemetry.getSpan('cypress')?.end()
-
-        await telemetry.shutdown()
-
-        app.quit()
       })
     })
 
     telemetry.getSpan('startup:time')?.end()
 
-    return this.ready(options, port)
+    const win = await this.ready(options, port)
+
+    if (options.emitWhenReady) {
+      process.stdout.write(`${CYPRESS_OPEN_READY_MESSAGE}\n`)
+    }
+
+    return win
   },
 }

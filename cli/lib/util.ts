@@ -3,7 +3,8 @@ import assert from 'assert'
 import arch from 'arch'
 import os from 'os'
 import ospath from 'ospath'
-import hasha from 'hasha'
+import { createHash } from 'node:crypto'
+import { pipeline } from 'node:stream/promises'
 import tty from 'tty'
 import path from 'path'
 import { isCI as isCi } from 'ci-info'
@@ -21,7 +22,8 @@ import isInstalledGlobally from 'is-installed-globally'
 import logger from './logger'
 import Debug from 'debug'
 import fs from 'fs-extra'
-import pkg from '../package.json'
+import { relativeToRepoRoot } from './relative-to-repo-root'
+import { resolveDevelopmentCloudWorkspaceNumber } from './development-cloud-workspace'
 
 const debug = Debug('cypress:cli')
 
@@ -33,7 +35,9 @@ const issuesUrl = 'https://github.com/cypress-io/cypress/issues'
 const getFileChecksum = (filename: string): any => {
   assert.ok(_.isString(filename) && !_.isEmpty(filename), 'expected filename')
 
-  return hasha.fromFile(filename, { algorithm: 'sha512' })
+  const hash = createHash('sha512')
+
+  return pipeline(fs.createReadStream(filename), hash).then(() => hash.digest('hex'))
 }
 
 const getFileSize = async (filename: string): Promise<any> => {
@@ -44,7 +48,9 @@ const getFileSize = async (filename: string): Promise<any> => {
   return size
 }
 
-const isBrokenGtkDisplayRe = /Gtk: cannot open display/
+// When DISPLAY is set but nothing is listening on it, Electron prints either the Gtk
+// message or the X server one, depending on its version.
+const isBrokenGtkDisplayRe = /Gtk: cannot open display|Missing X server or \$DISPLAY/
 
 const stringify = (val: any): string => {
   return _.isObject(val) ? JSON.stringify(val) : val
@@ -132,6 +138,14 @@ function isNonProductionCypressInternalEnvValue (value: string | undefined): boo
 }
 
 /**
+ * The version every package carries in a source checkout, which the release
+ * replaces with the computed one (see scripts/get-next-version.js). Comparing
+ * `pkgVersion()` against it is how the CLI knows it is running from the repo
+ * rather than from an install.
+ */
+export const DEVELOPMENT_VERSION = '0.0.0-development'
+
+/**
  * Prints NODE_OPTIONS using debug() module, but only
  * if DEBUG=cypress... is set
  */
@@ -201,6 +215,7 @@ const parseOpts = (opts: any): any => {
     'key',
     'path',
     'parallel',
+    'passWithNoTests',
     'port',
     'posixExitCodes',
     'project',
@@ -242,8 +257,15 @@ const getApplicationDataFolder = (...paths: string[]): string => {
 
   // allow overriding the app_data folder
   let folder = env.CYPRESS_CONFIG_ENV || env.CYPRESS_INTERNAL_ENV || 'development'
+  const cloudWorkspaceNum = resolveDevelopmentCloudWorkspaceNumber(folder, env)
+  const hasCloudWorkspace = cloudWorkspaceNum !== undefined
 
-  // @ts-expect-error value exists but is not typed
+  if (hasCloudWorkspace) {
+    folder = `${folder}-workspace-${cloudWorkspaceNum}`
+  }
+
+  // eslint-disable-next-line no-restricted-syntax
+  const pkg = JSON.parse(fs.readFileSync(relativeToRepoRoot('package.json') as string, 'utf8'))
   const PRODUCT_NAME = pkg.productName || pkg.name
   const OS_DATA_PATH = ospath.data()
 
@@ -258,7 +280,12 @@ const getApplicationDataFolder = (...paths: string[]): string => {
   return p
 }
 
+export function posixify (path: string): string {
+  return path.replace(/\\/g, '/')
+}
+
 const util = {
+  posixify,
   normalizeModuleOptions,
   parseOpts,
   isValidCypressInternalEnvValue,
@@ -279,6 +306,7 @@ const util = {
       return value ? '1' : '0'
     })
     .extend(this.getOriginalNodeOptions())
+    .extend(this.getTerminalSize())
     .value()
   },
 
@@ -298,6 +326,13 @@ const util = {
       FORCE_STDOUT_TTY: this.isTty(process.stdout.fd),
       FORCE_STDERR_TTY: this.isTty(process.stderr.fd),
     }
+  },
+
+  // On Windows the binary's stdio is always piped, so it cannot measure the terminal itself
+  getTerminalSize (): { FORCE_TTY_COLUMNS?: string, FORCE_TTY_ROWS?: string } {
+    const stream = [process.stdout, process.stderr].find((s) => s.isTTY && s.columns && s.rows)
+
+    return stream ? { FORCE_TTY_COLUMNS: String(stream.columns), FORCE_TTY_ROWS: String(stream.rows) } : {}
   },
 
   getEnvColors (): any {
@@ -336,12 +371,19 @@ const util = {
   },
 
   pkgBuildInfo (): any {
-    // @ts-expect-error value exists but is not typed
-    return pkg.buildInfo
+    // making this async would require many changes
+    // eslint-disable-next-line no-restricted-syntax
+    const pkgContent = fs.readFileSync(relativeToRepoRoot('package.json') as string, 'utf8')
+
+    return JSON.parse(pkgContent).buildInfo
   },
 
   pkgVersion (): string {
-    return pkg.version
+    // making this async would require many changes
+    // eslint-disable-next-line no-restricted-syntax
+    const pkgContent = fs.readFileSync(relativeToRepoRoot('package.json') as string, 'utf8')
+
+    return JSON.parse(pkgContent).version
   },
 
   // TODO: remove this method
@@ -368,6 +410,11 @@ const util = {
     return chalk.blue(...args)
   },
 
+  // Download and unzip progress use this to limit how often they update.
+  // In an interactive terminal each update redraws the install task list,
+  // so updating for every chunk or entry slows the install down.
+  progressThrottleMs: 100,
+
   calculateEta (percent: number, elapsed: number): number {
     // returns the number of seconds remaining
 
@@ -382,11 +429,11 @@ const util = {
     return elapsed * (1 / (percent / 100)) - elapsed
   },
 
-  convertPercentToPercentage (num: number): number {
+  convertPercentToPercentage (num: number | null): number {
     // convert a percent with values between 0 and 1
     // with decimals, so that it is between 0 and 100
     // and has no decimal places
-    return Math.round(_.isFinite(num) ? (num * 100) : 0)
+    return num !== null && _.isFinite(num) ? Math.round(num * 100) : 0
   },
 
   secsRemaining (eta: number): string {
@@ -394,19 +441,12 @@ const util = {
     return (_.isFinite(eta) ? (eta / 1000) : 0).toFixed(0)
   },
 
-  setTaskTitle (task: any, title: string, renderer: string): void {
-    // only update the renderer title when not running in CI
-    if (renderer === 'default' && task.title !== title) {
-      task.title = title
-    }
-  },
-
   isInstalledGlobally (): boolean {
     return isInstalledGlobally
   },
 
   isSemver (str: string): boolean {
-    return /^(\d+\.)?(\d+\.)?(\*|\d+)$/.test(str)
+    return /^(?:\d+\.)?(?:\d+\.)?(?:\*|\d+)$/.test(str)
   },
 
   isExecutableAsync (filePath: string): any {
@@ -507,19 +547,19 @@ const util = {
 
     let result: string | undefined
 
-    if (process.env.hasOwnProperty(varName)) {
+    if (Object.prototype.hasOwnProperty.call(process.env, varName)) {
       debug(`Using ${varName} from environment variable`)
 
       result = process.env[varName]
-    } else if (process.env.hasOwnProperty(configVarName)) {
+    } else if (Object.prototype.hasOwnProperty.call(process.env, configVarName)) {
       debug(`Using ${varName} from npm config`)
 
       result = process.env[configVarName]
-    } else if (process.env.hasOwnProperty(configVarNameLower)) {
+    } else if (Object.prototype.hasOwnProperty.call(process.env, configVarNameLower)) {
       debug(`Using ${varName.toLowerCase()} from npm config`)
 
       result = process.env[configVarNameLower]
-    } else if (process.env.hasOwnProperty(packageConfigVarName)) {
+    } else if (Object.prototype.hasOwnProperty.call(process.env, packageConfigVarName)) {
       debug(`Using ${varName} from package.json config`)
 
       result = process.env[packageConfigVarName]

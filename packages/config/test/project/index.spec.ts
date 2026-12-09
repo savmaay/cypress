@@ -1,13 +1,12 @@
-import { vi, describe, it, expect } from 'vitest'
+import { vi, describe, it, expect, afterEach } from 'vitest'
 import errors from '@packages/errors'
 import { updateWithPluginValues } from '../../src/project'
 
 vi.mock('@packages/errors', async (importActual) => {
-  const actual = await importActual()
+  const actual = await importActual<typeof import('@packages/errors')>()
 
   return {
     default: {
-      // @ts-expect-error
       ...actual.default,
       throwErr: vi.fn(),
     },
@@ -25,6 +24,12 @@ describe('config/src/project/index', () => {
     it('is noop with empty overrides', () => {
       expect(updateWithPluginValues({ foo: 'bar' } as any, {} as any, 'e2e')).toEqual({
         foo: 'bar',
+      })
+    })
+
+    it('ignores experimentalDriver from setupNodeEvents', () => {
+      expect(updateWithPluginValues({ experimentalDriver: false } as any, { experimentalDriver: true }, 'e2e')).toEqual({
+        experimentalDriver: false,
       })
     })
 
@@ -81,6 +86,30 @@ describe('config/src/project/index', () => {
             c: { value: 'c', from: 'plugin' },
           },
         },
+      })
+    })
+
+    it('derives the urls from a baseUrl returned from setupNodeEvents when the port is fixed', () => {
+      const cfg = {
+        port: 53784,
+        baseUrl: null,
+        clientRoute: '/__/',
+        reporterRoute: '/__cypress/reporter',
+        proxyUrl: 'http://localhost:53784',
+        browserUrl: 'http://localhost:53784/__/',
+        reporterUrl: 'http://localhost:53784/__cypress/reporter',
+        resolved: {
+          baseUrl: { value: null, from: 'default' },
+        },
+      }
+
+      const updated = updateWithPluginValues(cfg as any, { baseUrl: 'http://localhost:9500/app' }, 'e2e')
+
+      expect(updated).toMatchObject({
+        baseUrl: 'http://localhost:9500/app',
+        proxyUrl: 'http://localhost:53784',
+        browserUrl: 'http://localhost:9500/__/',
+        reporterUrl: 'http://localhost:9500/__cypress/reporter',
       })
     })
 
@@ -199,6 +228,68 @@ describe('config/src/project/index', () => {
             from: 'plugin',
           },
         },
+      })
+    })
+
+    describe('numTestsKeptInMemory', () => {
+      afterEach(() => {
+        vi.unstubAllEnvs()
+      })
+
+      it('forces numTestsKeptInMemory to 0 in run mode when setupNodeEvents returns a non-zero value', () => {
+        const cfg = {
+          isTextTerminal: true,
+          numTestsKeptInMemory: 0,
+          resolved: {
+            numTestsKeptInMemory: { value: 0, from: 'default' },
+          },
+        }
+
+        const overrides = {
+          numTestsKeptInMemory: 50,
+        }
+
+        const updated = updateWithPluginValues(cfg as any, overrides, 'e2e')
+
+        expect(updated.numTestsKeptInMemory).toEqual(0)
+      })
+
+      it('honors numTestsKeptInMemory in run mode when CYPRESS_INTERNAL_HONOR_NUM_TESTS_KEPT_IN_MEMORY=true', () => {
+        vi.stubEnv('CYPRESS_INTERNAL_HONOR_NUM_TESTS_KEPT_IN_MEMORY', 'true')
+
+        const cfg = {
+          isTextTerminal: true,
+          numTestsKeptInMemory: 0,
+          resolved: {
+            numTestsKeptInMemory: { value: 0, from: 'default' },
+          },
+        }
+
+        const overrides = {
+          numTestsKeptInMemory: 50,
+        }
+
+        const updated = updateWithPluginValues(cfg as any, overrides, 'e2e')
+
+        expect(updated.numTestsKeptInMemory).toEqual(50)
+      })
+
+      it('does not force numTestsKeptInMemory to 0 in open mode', () => {
+        const cfg = {
+          isTextTerminal: false,
+          numTestsKeptInMemory: 0,
+          resolved: {
+            numTestsKeptInMemory: { value: 0, from: 'default' },
+          },
+        }
+
+        const overrides = {
+          numTestsKeptInMemory: 50,
+        }
+
+        const updated = updateWithPluginValues(cfg as any, overrides, 'e2e')
+
+        expect(updated.numTestsKeptInMemory).toEqual(50)
       })
     })
   })

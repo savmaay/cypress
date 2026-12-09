@@ -19,11 +19,13 @@ import {
   CombinedAgent,
   _resetBaseCaOptionsPromise,
   getFirstWorkingFamily,
+  shouldProxyForUrl,
 } from '../../lib/agent'
 import { allowDestroy } from '../../lib/allow-destroy'
-import { AsyncServer, Servers } from '../support/servers'
+import type { AsyncServer } from '../support/servers'
+import { Servers } from '../support/servers'
 import { clientCertificateStoreSingleton, UrlClientCertificates, ClientCertificates, PemKey } from '../../lib/client-certificates'
-import { pki } from 'node-forge'
+import { execFileSync } from 'child_process'
 import fetch from 'cross-fetch'
 import os from 'os'
 import path from 'path'
@@ -40,48 +42,27 @@ if (!fs.existsSync(tempDirPath)) {
   fs.mkdirSync(tempDirPath)
 }
 
-function createCertAndKey (): [pki.Certificate, pki.rsa.PrivateKey] {
-  let keys = pki.rsa.generateKeyPair(2048)
-  let cert = pki.createCertificate()
+function createCertAndKey (): { cert: string, key: string } {
+  const certTmp = path.join(tempDirPath, `agent-cert-${Date.now()}-${Math.random()}.pem`)
+  const keyTmp = path.join(tempDirPath, `agent-key-${Date.now()}-${Math.random()}.pem`)
 
-  cert.publicKey = keys.publicKey
-  cert.serialNumber = '01'
-  cert.validity.notBefore = new Date()
-  cert.validity.notAfter = new Date()
-  cert.validity.notAfter.setFullYear(cert.validity.notBefore.getFullYear() + 1)
+  execFileSync('openssl', [
+    'req', '-x509',
+    '-newkey', 'rsa:2048',
+    '-nodes',
+    '-keyout', keyTmp,
+    '-out', certTmp,
+    '-days', '1',
+    '-subj', '/CN=example.org/C=US/ST=California/L=San Fran/O=Test/OU=Test',
+  ], { stdio: 'ignore' })
 
-  let attrs = [
-    {
-      name: 'commonName',
-      value: 'example.org',
-    },
-    {
-      name: 'countryName',
-      value: 'US',
-    },
-    {
-      shortName: 'ST',
-      value: 'California',
-    },
-    {
-      name: 'localityName',
-      value: 'San Fran',
-    },
-    {
-      name: 'organizationName',
-      value: 'Test',
-    },
-    {
-      shortName: 'OU',
-      value: 'Test',
-    },
-  ]
+  const cert = fs.readFileSync(certTmp, 'utf-8')
+  const key = fs.readFileSync(keyTmp, 'utf-8')
 
-  cert.setSubject(attrs)
-  cert.setIssuer(attrs)
-  cert.sign(keys.privateKey)
+  fs.unlinkSync(certTmp)
+  fs.unlinkSync(keyTmp)
 
-  return [cert, keys.privateKey]
+  return { cert, key }
 }
 
 describe('lib/agent', function () {
@@ -89,8 +70,6 @@ describe('lib/agent', function () {
     vi.unstubAllEnvs()
 
     try {
-      // Disabling the eslint for geteuid since we are explicitly catching if there's a problem with it
-      // eslint-disable-next-line
       if (os.platform() === 'linux' && process.geteuid && process.geteuid() !== 0) {
         // eslint-disable-next-line no-console
         console.error('You must be a root user to run these tests since we specifically test hosting a server at 443 which requires root access')
@@ -166,14 +145,14 @@ describe('lib/agent', function () {
 
           fetchWithAgent = function (input: RequestInfo, init?: RequestInit) {
             return fetch(input, {
-              // @ts-expect-error
+              // @ts-expect-error - `agent` is not in fetch's RequestInit type, but cross-fetch passes it to Node's http module
               agent,
               ...init,
             })
           }
 
           if (testCase.proxyUrl) {
-            let options: any = {
+            const options: any = {
               keepRequests: true,
               https: false,
               auth: false,
@@ -326,7 +305,7 @@ describe('lib/agent', function () {
 
         it('HTTP websocket connections can be established and used', async () => {
           const socket = socketIo.client(`http://localhost:${HTTP_PORT}`, {
-            // @ts-expect-error
+            // @ts-expect-error - socket.io-client types `agent` as string | boolean, but passes an http.Agent through to the transport
             agent,
             transports: ['websocket'],
             rejectUnauthorized: false,
@@ -342,13 +321,13 @@ describe('lib/agent', function () {
             expect(debugProxy.requests[0].url).toEqual(expect.stringContaining('http://localhost:31080'))
           }
 
-          // @ts-expect-error
+          // @ts-expect-error - `close` is not on the SocketShape type
           socket.close()
         })
 
         it('HTTPS websocket connections can be established and used', async () => {
           const socket = socketIo.client(`https://localhost:${HTTPS_PORT}`, {
-            // @ts-expect-error
+            // @ts-expect-error - socket.io-client types `agent` as string | boolean, but passes an http.Agent through to the transport
             agent,
             transports: ['websocket'],
             rejectUnauthorized: false,
@@ -365,7 +344,7 @@ describe('lib/agent', function () {
             }))
           }
 
-          // @ts-expect-error
+          // @ts-expect-error - `close` is not on the SocketShape type
           socket.close()
         })
 
@@ -440,7 +419,7 @@ describe('lib/agent', function () {
         })
 
         const options = spy.mock.calls[0][0]
-        // @ts-expect-error
+        // @ts-expect-error - `_agentKey` is typed Optional<symbol>, and its void member can't index the session cache
         const session = agent.httpsAgent._sessionCache.map[options._agentKey]
 
         expect(spy).toHaveBeenCalledOnce()
@@ -529,14 +508,13 @@ describe('lib/agent', function () {
         vi.stubEnv('NO_PROXY', '')
         vi.stubEnv('HTTP_PROXY_TARGET_FOR_ORIGIN_REQUESTS', `http://localhost:${HTTP_PORT}`)
 
-        const response = await new Promise((resolve) => {
+        const response = await new Promise<http.IncomingMessage & { req: http.ClientRequest }>((resolve) => {
           request({
             url: `http://localhost:${HTTP_PORT}/get`,
           })
           .on('response', resolve)
         })
 
-        // @ts-expect-error
         expect(response.req.path).toEqual('http://localhost:31080/get')
       })
     })
@@ -618,7 +596,7 @@ describe('lib/agent', function () {
             caContents = [fs.readFileSync(servers.caCertificatePath, 'utf-8'), ...tls.rootCertificates]
           }
 
-          let options: any = {
+          const options: any = {
             keepRequests: true,
             https: {
               ...servers.https,
@@ -756,7 +734,7 @@ describe('lib/agent', function () {
             agent,
           })
 
-          let options: any = {
+          const options: any = {
             keepRequests: true,
             https: servers.https,
             auth: false,
@@ -764,15 +742,14 @@ describe('lib/agent', function () {
 
           if (testCase.presentClientCertificate) {
             clientCertificateStoreSingleton.clear()
-            const certAndKey = createCertAndKey()
-            const pemCert = pki.certificateToPem(certAndKey[0])
+            const { cert: pemCert, key: pemKey } = createCertAndKey()
 
             clientCert = pemCert
             const testCerts = new UrlClientCertificates(`https://localhost`)
 
             testCerts.clientCertificates = new ClientCertificates()
             testCerts.clientCertificates.cert.push(Buffer.from(pemCert, 'utf-8'))
-            testCerts.clientCertificates.key.push(new PemKey(Buffer.from(pki.privateKeyToPem(certAndKey[1]), 'utf-8'), undefined))
+            testCerts.clientCertificates.key.push(new PemKey(Buffer.from(pemKey, 'utf-8'), undefined))
             clientCertificateStoreSingleton.addClientCertificatesForUrl(testCerts)
           } else {
             clientCert = ''
@@ -846,7 +823,7 @@ describe('lib/agent', function () {
 
         it(`Client certificate${testCase.presentClientCertificate ? ' ' : ' not '}presented for https websocket`, async function () {
           const socket = socketIo.client(`https://localhost:${HTTPS_PORT}`, {
-            // @ts-expect-error
+            // @ts-expect-error - socket.io-client types `agent` as string | boolean, but passes an http.Agent through to the transport
             agent,
             transports: ['websocket'],
             rejectUnauthorized: false,
@@ -863,7 +840,7 @@ describe('lib/agent', function () {
             }))
           }
 
-          // @ts-expect-error
+          // @ts-expect-error - `close` is not on the SocketShape type
           socket.close()
         })
       })
@@ -893,6 +870,36 @@ describe('lib/agent', function () {
         '', '',
       ].join('\r\n'))
     })
+
+    it('brackets an IPv6 address in the request line and Host header', function () {
+      const head = buildConnectReqHead('2001:db8::7334', '8443', {} as url.Url)
+
+      expect(head).toEqual([
+        'CONNECT [2001:db8::7334]:8443 HTTP/1.1',
+        'Host: [2001:db8::7334]:8443',
+        '', '',
+      ].join('\r\n'))
+    })
+
+    it('does not bracket an IPv6 address twice', function () {
+      const head = buildConnectReqHead('[2001:db8::7334]', '8443', {} as url.Url)
+
+      expect(head).toEqual([
+        'CONNECT [2001:db8::7334]:8443 HTTP/1.1',
+        'Host: [2001:db8::7334]:8443',
+        '', '',
+      ].join('\r\n'))
+    })
+
+    it('leaves an IPv4 address unbracketed', function () {
+      const head = buildConnectReqHead('192.0.2.45', '8443', {} as url.Url)
+
+      expect(head).toEqual([
+        'CONNECT 192.0.2.45:8443 HTTP/1.1',
+        'Host: 192.0.2.45:8443',
+        '', '',
+      ].join('\r\n'))
+    })
   })
 
   describe('.createProxySock', function () {
@@ -915,7 +922,7 @@ describe('lib/agent', function () {
 
       return new Promise<void>((resolve) => {
         createProxySock({ proxy }, () => {
-          expect(tls.connect).toHaveBeenCalledWith({ family: 4, host: 'foo.bar', port: 1234 }, expect.any(Function))
+          expect(tls.connect).toHaveBeenCalledWith({ family: 4, host: 'foo.bar', port: 1234, ALPNProtocols: ['http/1.1'] }, expect.any(Function))
           resolve()
         })
       })
@@ -930,6 +937,56 @@ describe('lib/agent', function () {
           resolve()
         })
       })
+    })
+  })
+
+  describe('HttpsAgent#createConnection', function () {
+    afterEach(function () {
+      vi.restoreAllMocks()
+    })
+
+    it('advertises http/1.1 over ALPN', function () {
+      const createConnection = vi.spyOn(https.Agent.prototype, 'createConnection').mockReturnValue(new net.Socket() as any)
+      const options = { href: 'https://foo.bar/', host: 'foo.bar', port: 443 } as any
+
+      new CombinedAgent().httpsAgent.createConnection(options, () => {})
+
+      expect(createConnection).toHaveBeenCalledWith(expect.objectContaining({ ALPNProtocols: ['http/1.1'] }))
+    })
+
+    // the origin leg of a tunnel is established in a later call frame than the one that
+    // sets ALPNProtocols, so drive the real tunnel rather than stubbing it out
+    it('advertises http/1.1 over ALPN on the origin leg of an upstream proxy tunnel', async function () {
+      const upstream = allowDestroy(net.createServer((socket) => {
+        socket.once('data', () => socket.write('HTTP/1.1 200 OK\r\n\r\n'))
+      }))
+
+      await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve))
+
+      try {
+        const { port } = upstream.address() as net.AddressInfo
+
+        vi.stubEnv('HTTPS_PROXY', `http://127.0.0.1:${port}`)
+        vi.stubEnv('NO_PROXY', '')
+
+        const createConnection = vi.spyOn(https.Agent.prototype, 'createConnection').mockReturnValue(new net.Socket() as any)
+        const { httpsAgent } = new CombinedAgent()
+        const options = {
+          href: 'https://foo.bar/',
+          uri: url.parse('https://foo.bar/'),
+          _agentKey: 'foo.bar:443:',
+        } as any
+
+        await new Promise<void>((resolve) => httpsAgent.createConnection(options, () => resolve()))
+
+        expect(createConnection).toHaveBeenCalledWith(expect.objectContaining({
+          ALPNProtocols: ['http/1.1'],
+          socket: expect.anything(),
+        }))
+      } finally {
+        // the tunnel socket stays open, and close() alone waits on it
+        await new Promise((resolve) => (upstream as any).destroy(resolve))
+      }
     })
   })
 
@@ -976,7 +1033,7 @@ describe('lib/agent', function () {
 
         await new Promise((resolve, reject) => {
           socket.on('message', reject)
-          // @ts-expect-error
+          // @ts-expect-error - `io` is not on the SocketShape type
           socket.io.on('error', resolve)
         })
 
@@ -986,7 +1043,7 @@ describe('lib/agent', function () {
 
         expect(isHttpsRequest).toEqual(testCase.expect)
 
-        // @ts-expect-error
+        // @ts-expect-error - `close` is not on the SocketShape type
         socket.close()
       })
     })
@@ -1031,7 +1088,6 @@ describe('lib/agent', function () {
 
         // now change some stuff, regen, and expect it to work
         delete req._header
-        // @ts-ignore
         req.path = 'http://quuz.quux.invalid/abc?def=123'
         req.setHeader('Host', 'foo.fleem.invalid')
         req.setHeader('bing', 'bang')
@@ -1153,6 +1209,54 @@ describe('lib/agent', function () {
       const family = await getFamilyAsPromise('localhost', 2222, familyCache)
 
       expect(family).toEqual(2)
+    })
+  })
+
+  describe('.shouldProxyForUrl', function () {
+    it('returns false when no proxy is configured', () => {
+      vi.stubEnv('HTTP_PROXY', '')
+      vi.stubEnv('HTTPS_PROXY', '')
+      vi.stubEnv('NO_PROXY', '')
+
+      expect(shouldProxyForUrl('http://example.com')).toBe(false)
+    })
+
+    it('returns true when a proxy is configured and the url is not excluded', () => {
+      vi.stubEnv('HTTP_PROXY', 'http://localhost:12345')
+      vi.stubEnv('HTTPS_PROXY', 'http://localhost:12345')
+      vi.stubEnv('NO_PROXY', '')
+
+      expect(shouldProxyForUrl('http://example.com')).toBe(true)
+    })
+
+    it('returns false for urls excluded from the proxy via NO_PROXY', () => {
+      vi.stubEnv('HTTP_PROXY', 'http://localhost:12345')
+      vi.stubEnv('HTTPS_PROXY', 'http://localhost:12345')
+      vi.stubEnv('NO_PROXY', 'example.com')
+
+      expect(shouldProxyForUrl('http://example.com')).toBe(false)
+      // a host still subject to the proxy is unaffected
+      expect(shouldProxyForUrl('http://cypress.io')).toBe(true)
+    })
+
+    it('returns false for local hosts when Cypress adds them to NO_PROXY by default', () => {
+      // Cypress populates NO_PROXY with these local hosts by default, which
+      // includes the component testing dev server's baseUrl (localhost)
+      vi.stubEnv('HTTP_PROXY', 'http://localhost:12345')
+      vi.stubEnv('HTTPS_PROXY', 'http://localhost:12345')
+      vi.stubEnv('NO_PROXY', 'localhost,127.0.0.1,::1')
+
+      expect(shouldProxyForUrl('http://localhost:8080')).toBe(false)
+      expect(shouldProxyForUrl('http://127.0.0.1:8080')).toBe(false)
+    })
+
+    it('returns true for an origin matching HTTP_PROXY_TARGET_FOR_ORIGIN_REQUESTS even without HTTP_PROXY', () => {
+      vi.stubEnv('HTTP_PROXY', '')
+      vi.stubEnv('HTTPS_PROXY', '')
+      vi.stubEnv('NO_PROXY', '')
+      vi.stubEnv('HTTP_PROXY_TARGET_FOR_ORIGIN_REQUESTS', 'http://localhost:1234')
+
+      expect(shouldProxyForUrl('http://localhost:1234/foo')).toBe(true)
     })
   })
 })

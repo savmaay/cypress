@@ -11,7 +11,7 @@ describe('Cypress Studio - Error Handling and Retry Logic', () => {
 
       loadProjectAndRunSpec()
 
-      cy.contains('visits a basic html page')
+      cy.reporter().contains('visits a basic html page')
       .closest('.runnable-wrapper')
       .findByTestId('launch-studio')
       .click()
@@ -41,7 +41,7 @@ describe('Cypress Studio - Error Handling and Retry Logic', () => {
 
       loadProjectAndRunSpec()
 
-      cy.contains('visits a basic html page')
+      cy.reporter().contains('visits a basic html page')
       .closest('.runnable-wrapper')
       .findByTestId('launch-studio')
       .click()
@@ -72,14 +72,16 @@ describe('Cypress Studio - Error Handling and Retry Logic', () => {
             body: 'Server Error',
           })
         } else {
-          // Subsequent calls succeed
-          req.continue()
+          // Subsequent calls succeed, delayed so the loading panel stays up long enough to assert on
+          req.continue((res) => {
+            res.setDelay(1000)
+          })
         }
       }).as('studioBundleRequest')
 
       loadProjectAndRunSpec()
 
-      cy.contains('visits a basic html page')
+      cy.reporter().contains('visits a basic html page')
       .closest('.runnable-wrapper')
       .findByTestId('launch-studio')
       .click()
@@ -118,7 +120,7 @@ describe('Cypress Studio - Error Handling and Retry Logic', () => {
 
       loadProjectAndRunSpec()
 
-      cy.contains('visits a basic html page')
+      cy.reporter().contains('visits a basic html page')
       .closest('.runnable-wrapper')
       .findByTestId('launch-studio')
       .click()
@@ -162,7 +164,7 @@ describe('Cypress Studio - Error Handling and Retry Logic', () => {
 
       loadProjectAndRunSpec()
 
-      cy.contains('visits a basic html page')
+      cy.reporter().contains('visits a basic html page')
       .closest('.runnable-wrapper')
       .findByTestId('launch-studio')
       .click()

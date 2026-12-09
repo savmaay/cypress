@@ -2,12 +2,25 @@ import { describe, expect, beforeEach, it, vi } from 'vitest'
 import _ from 'lodash'
 import RequestMiddleware from '../../../lib/http/request-middleware'
 import { testMiddleware } from './helpers'
-import { CypressIncomingRequest, CypressOutgoingResponse } from '../../../lib'
-import { HttpBuffer, HttpBuffers } from '../../../lib/http/util/buffers'
-import { RemoteStates } from '@packages/server/lib/remote_states'
-import { CookieJar } from '@packages/server/lib/util/cookies'
-import { HttpMiddlewareThis } from '../../../lib/http'
-import { DocumentDomainInjection } from '@packages/network-tools'
+import type { CypressIncomingRequest, CypressOutgoingResponse } from '../../../lib'
+import type { HttpBuffer } from '../../../lib/http/util/buffers'
+import { HttpBuffers } from '../../../lib/http/util/buffers'
+import { RemoteStates, DocumentDomainInjection } from '@packages/network-tools'
+import { CookieJar } from '@packages/server/lib/automation/cookie/jar'
+import { NetworkInterceptionCore } from '@packages/network-interception'
+import type { HttpMiddlewareThis } from '../../../lib/http'
+import { resourceTypeAndCredentialManager } from '../../../lib/resourceTypeAndCredentialManager'
+import { getMetadataHeaderValue } from '../../../lib/http/util/metadata-header-value'
+
+vi.mock('../../../lib/resourceTypeAndCredentialManager', () => {
+  return {
+    resourceTypeAndCredentialManager: {
+      get: vi.fn(),
+      set: vi.fn(),
+      clear: vi.fn(),
+    },
+  }
+})
 
 describe('http/request-middleware', () => {
   const serverPort = 3030
@@ -25,6 +38,10 @@ describe('http/request-middleware', () => {
     remoteStates = new RemoteStates(remoteStateConfig, documentDomainInjection)
   })
 
+  afterEach(() => {
+    vi.resetAllMocks()
+  })
+
   it('exports the members in the correct order', () => {
     expect(_.keys(RequestMiddleware)).toEqual([
       'LogRequest',
@@ -34,6 +51,7 @@ describe('http/request-middleware', () => {
       'CalculateCredentialLevelIfApplicable',
       'FormatCookiesIfApplicable',
       'MaybeAttachCrossOriginCookies',
+      'StripCypressCookies',
       'MaybeEndRequestWithBufferedResponse',
       'SetMatchingRoutes',
       'SendToDriver',
@@ -42,7 +60,6 @@ describe('http/request-middleware', () => {
       'EndRequestsToBlockedHosts',
       'StripUnsupportedAcceptEncoding',
       'MaybeSetBasicAuthHeaders',
-      'SendRequestOutgoing',
     ])
   })
 
@@ -52,7 +69,6 @@ describe('http/request-middleware', () => {
     function prepareContext (headers = {}) {
       return {
         getAUTUrl: vi.fn().mockReturnValue('http://localhost:8080'),
-        onlyRunMiddleware: vi.fn(),
         remoteStates: {
           isPrimarySuperDomainOrigin: vi.fn().mockReturnValue(false),
         },
@@ -69,13 +85,24 @@ describe('http/request-middleware', () => {
     describe('x-cypress-is-aut-frame', () => {
       it('when it exists, removes header and sets in on the req', async () => {
         const ctx = prepareContext({
-          'x-cypress-is-aut-frame': 'true',
+          'x-cypress-is-aut-frame': getMetadataHeaderValue(),
         })
 
         await testMiddleware([ExtractCypressMetadataHeaders], ctx)
 
         expect(ctx.req.headers!['x-cypress-is-aut-frame']).toBeUndefined()
         expect(ctx.req.isAUTFrame).toBe(true)
+      })
+
+      it('when it has another value, removes header and does not set it on the req', async () => {
+        const ctx = prepareContext({
+          'x-cypress-is-aut-frame': 'true',
+        })
+
+        await testMiddleware([ExtractCypressMetadataHeaders], ctx)
+
+        expect(ctx.req.headers!['x-cypress-is-aut-frame']).toBeUndefined()
+        expect(ctx.req.isAUTFrame).toBe(false)
       })
 
       it('when it does not exist, sets in on the req', async () => {
@@ -91,14 +118,33 @@ describe('http/request-middleware', () => {
     describe('x-cypress-is-from-extra-target', () => {
       it('when it exists, sets in on the req and only runs necessary middleware', async () => {
         const ctx = prepareContext({
-          'x-cypress-is-from-extra-target': 'true',
+          'x-cypress-is-from-extra-target': getMetadataHeaderValue(),
         })
+        let stripCypressCookiesRan = false
+        let maybeSetBasicAuthHeadersRan = false
+        let skippedMiddlewareRan = false
 
-        await testMiddleware([ExtractCypressMetadataHeaders], ctx)
+        await testMiddleware({
+          ExtractCypressMetadataHeaders,
+          StripCypressCookies () {
+            stripCypressCookiesRan = true
+            this.next()
+          },
+          MaybeSetBasicAuthHeaders () {
+            maybeSetBasicAuthHeadersRan = true
+            this.next()
+          },
+          MaybeSimulateSecHeaders () {
+            skippedMiddlewareRan = true
+            this.next()
+          },
+        }, ctx)
 
         expect(ctx.req.headers!['x-cypress-is-from-extra-target']).toBeUndefined()
         expect(ctx.req.isFromExtraTarget).toBe(true)
-        expect(ctx['onlyRunMiddleware']).toHaveBeenCalledWith(['MaybeSetBasicAuthHeaders', 'SendRequestOutgoing'])
+        expect(stripCypressCookiesRan).toBe(true)
+        expect(maybeSetBasicAuthHeadersRan).toBe(true)
+        expect(skippedMiddlewareRan).toBe(false)
       })
 
       it('when it does not exist, removes header and sets in on the req', async () => {
@@ -108,6 +154,25 @@ describe('http/request-middleware', () => {
 
         expect(ctx.req.headers!['x-cypress-is-from-extra-target']).toBeUndefined()
         expect(ctx.req.isFromExtraTarget).toBe(false)
+      })
+
+      it('when it has another value, removes header and runs all middleware', async () => {
+        const ctx = prepareContext({
+          'x-cypress-is-from-extra-target': 'true',
+        })
+        let otherMiddlewareRan = false
+
+        await testMiddleware({
+          ExtractCypressMetadataHeaders,
+          MaybeSimulateSecHeaders () {
+            otherMiddlewareRan = true
+            this.next()
+          },
+        }, ctx)
+
+        expect(ctx.req.headers!['x-cypress-is-from-extra-target']).toBeUndefined()
+        expect(ctx.req.isFromExtraTarget).toBe(false)
+        expect(otherMiddlewareRan).toBe(true)
       })
     })
 
@@ -174,13 +239,12 @@ describe('http/request-middleware', () => {
 
     // CDP can determine whether or not the request is xhr | fetch, but the extension or electron cannot
     it('provides resourceTypeAndCredentialManager with resourceType if able to determine from prerequest (xhr)', async () => {
+      vi.mocked(resourceTypeAndCredentialManager.get).mockReturnValue({ resourceType: 'xhr', credentialStatus: 'same-origin' })
+
       const ctx = {
         getAUTUrl: vi.fn().mockReturnValue('http://localhost:8080'),
         remoteStates: {
           isPrimarySuperDomainOrigin: vi.fn().mockReturnValue(false),
-        },
-        resourceTypeAndCredentialManager: {
-          get: vi.fn().mockReturnValue({}),
         },
         req: {
           resourceType: 'xhr',
@@ -193,18 +257,17 @@ describe('http/request-middleware', () => {
       }
 
       await testMiddleware([CalculateCredentialLevelIfApplicable], ctx)
-      expect(ctx.resourceTypeAndCredentialManager.get).toHaveBeenCalledWith('http://localhost:8080', `xhr`)
+      expect(resourceTypeAndCredentialManager.get).toHaveBeenCalledWith('http://localhost:8080', `xhr`)
     })
 
     // CDP can determine whether or not the request is xhr | fetch, but the extension or electron cannot
     it('provides resourceTypeAndCredentialManager with resourceType if able to determine from prerequest (fetch)', async () => {
+      vi.mocked(resourceTypeAndCredentialManager.get).mockReturnValue({ resourceType: 'fetch', credentialStatus: 'same-origin' })
+
       const ctx = {
         getAUTUrl: vi.fn().mockReturnValue('http://localhost:8080'),
         remoteStates: {
           isPrimarySuperDomainOrigin: vi.fn().mockReturnValue(false),
-        },
-        resourceTypeAndCredentialManager: {
-          get: vi.fn().mockReturnValue({}),
         },
         req: {
           resourceType: 'fetch',
@@ -217,20 +280,19 @@ describe('http/request-middleware', () => {
       }
 
       await testMiddleware([CalculateCredentialLevelIfApplicable], ctx)
-      expect(ctx.resourceTypeAndCredentialManager.get).toHaveBeenCalledWith('http://localhost:8080', `fetch`)
+      expect(resourceTypeAndCredentialManager.get).toHaveBeenCalledWith('http://localhost:8080', `fetch`)
     })
 
     it('sets the resourceType and credentialsLevel on the request from whatever is returned by resourceTypeAndCredentialManager if conditions apply, assuming resourceType does NOT exist on the request', async () => {
+      vi.mocked(resourceTypeAndCredentialManager.get).mockReturnValue({
+        resourceType: 'fetch',
+        credentialStatus: 'same-origin',
+      })
+
       const ctx = {
         getAUTUrl: vi.fn().mockReturnValue('http://localhost:8080'),
         remoteStates: {
           isPrimarySuperDomainOrigin: vi.fn().mockReturnValue(false),
-        },
-        resourceTypeAndCredentialManager: {
-          get: vi.fn().mockReturnValue({
-            resourceType: 'fetch',
-            credentialStatus: 'same-origin',
-          }),
         },
         req: {
           resourceType: undefined,
@@ -403,6 +465,44 @@ describe('http/request-middleware', () => {
     })
   })
 
+  describe('StripCypressCookies', () => {
+    const { StripCypressCookies } = RequestMiddleware
+
+    const stripFrom = async (cookie?: string) => {
+      const ctx = {
+        req: {
+          headers: cookie === undefined ? {} : { cookie },
+        },
+        res: {
+          on: (event, listener) => {},
+          off: (event, listener) => {},
+        },
+      }
+
+      await testMiddleware([StripCypressCookies], ctx)
+
+      return ctx.req
+    }
+
+    it('removes the header when it only holds Cypress cookies', async () => {
+      const req = await stripFrom('__cypress.unload=true; __cypress.initial=true')
+
+      expect(req.headers).not.toHaveProperty('cookie')
+    })
+
+    it('keeps the application\'s cookies', async () => {
+      const req = await stripFrom('session_id=8f2c1e9a40b7; __cypress.unload=true; theme=dark')
+
+      expect(req.headers.cookie).toEqual('session_id=8f2c1e9a40b7; theme=dark')
+    })
+
+    it('passes through a request without cookies', async () => {
+      const req = await stripFrom()
+
+      expect(req.headers).not.toHaveProperty('cookie')
+    })
+  })
+
   describe('MaybeAttachCrossOriginCookies', () => {
     const { MaybeAttachCrossOriginCookies } = RequestMiddleware
 
@@ -425,6 +525,28 @@ describe('http/request-middleware', () => {
       await testMiddleware([MaybeAttachCrossOriginCookies], ctx)
 
       expect(ctx.req.headers['cookie']).toEqual('request=cookie')
+    })
+
+    it('is a noop if the AUT frame navigates within the primary origin', async () => {
+      const ctx = await getContext(['request=cookie'], ['jar=cookie'], 'http://localhost:8080/dashboard', 'http://localhost:8080/settings')
+
+      ctx.req.headers['sec-fetch-site'] = 'same-origin'
+      ctx.remoteStates.isPrimarySuperDomainOrigin.mockReturnValue(true)
+
+      await testMiddleware([MaybeAttachCrossOriginCookies], ctx)
+
+      expect(ctx.req.headers['cookie']).toEqual('request=cookie')
+    })
+
+    it('attaches cookie jar cookies if the AUT frame was redirected back to the primary origin through another origin', async () => {
+      const ctx = await getContext([], ['jar=cookie'], 'http://localhost:8080/dashboard', 'http://localhost:8080/callback')
+
+      ctx.req.headers['sec-fetch-site'] = 'cross-site'
+      ctx.remoteStates.isPrimarySuperDomainOrigin.mockReturnValue(true)
+
+      await testMiddleware([MaybeAttachCrossOriginCookies], ctx)
+
+      expect(ctx.req.headers['cookie']).toEqual('jar=cookie')
     })
 
     it('is a noop if cookies do NOT need to be attached to request', async () => {
@@ -537,6 +659,22 @@ describe('http/request-middleware', () => {
               expect(ctx.req.headers['cookie']).toEqual('jar=cookie1; jar=cookie2; request=cookie')
             })
 
+            it('attaches a Secure cookie to an http localhost request', async () => {
+              const ctx = await getContext([], ['jar=cookie; Secure'], 'http://app.localhost:3500/generic', 'http://app.localhost:3500/generic')
+
+              await testMiddleware([MaybeAttachCrossOriginCookies], ctx)
+
+              expect(ctx.req.headers['cookie']).toEqual('jar=cookie')
+            })
+
+            it('does not attach a Secure cookie to an http request', async () => {
+              const ctx = await getContext([], ['jar=cookie; Secure'], 'http://app.foobar.com/generic', 'http://app.foobar.com/generic')
+
+              await testMiddleware([MaybeAttachCrossOriginCookies], ctx)
+
+              expect(ctx.req.headers['cookie']).toBeUndefined()
+            })
+
             it('matches hierarchy and gives order to the cookie that was created first', async () => {
               const ctx = await getContext(['jar=cookie', 'request=cookie'], ['jar=cookie1; Domain=app.foobar.com;', 'jar=cookie2; Domain=.foobar.com;'], 'http://app.foobar.com/generic', 'http://app.foobar.com/generic')
 
@@ -595,6 +733,18 @@ describe('http/request-middleware', () => {
       })
     })
 
+    it('routes missing cookieState port failures to onError', async () => {
+      const ctx = await getContext()
+      const onError = vi.fn()
+
+      ctx.networkInterceptionCore = new NetworkInterceptionCore()
+
+      await testMiddleware([MaybeAttachCrossOriginCookies], ctx, onError)
+
+      expect(onError).toHaveBeenCalledOnce()
+      expect(onError.mock.calls[0][0].message).toMatch(/NetworkInterceptionCore\.cookieState is not configured/)
+    })
+
     async function getContext (requestCookieStrings = ['request=cookie'], cookieJarStrings = ['jar=cookie'], autUrl = 'http://foobar.com', requestUrl = 'http://foobar.com') {
       const cookieJar = new CookieJar()
 
@@ -609,6 +759,7 @@ describe('http/request-middleware', () => {
 
       return {
         getAUTUrl: () => autUrl,
+        getCurrentBrowser: () => ({ family: 'firefox' }),
         getCookieJar: () => cookieJar,
         remoteStates: {
           isPrimarySuperDomainOrigin: vi.fn().mockReturnValue(false),
@@ -715,6 +866,7 @@ describe('http/request-middleware', () => {
 
       await testMiddleware([StripUnsupportedAcceptEncoding], ctx)
       expect(ctx.req.headers!['accept-encoding']).toBe('gzip,br')
+      expect(ctx.req.originalAcceptEncoding).toBe('gzip, deflate, br')
     })
 
     it('strips to br only when client sends only br', async () => {
@@ -926,6 +1078,54 @@ describe('http/request-middleware', () => {
       expect(ctx.res.off).toHaveBeenCalledWith('close', expect.any(Function))
     })
 
+    it('preserves a pre-set resourceType when no browserPreRequest arrives', async () => {
+      const ctx = {
+        req: {
+          proxiedUrl: 'https://www.cypress.io/',
+          browserPreRequest: undefined,
+          resourceType: 'xhr',
+          headers: [],
+        },
+        res: {
+          off: vi.fn(),
+          once: vi.fn(),
+        },
+        shouldCorrelatePreRequests: () => true,
+        getPreRequest: vi.fn().mockImplementation((cb) => {
+          cb({ browserPreRequest: undefined })
+        }),
+      }
+
+      await testMiddleware([CorrelateBrowserPreRequest], ctx)
+      expect(ctx.req.resourceType).toEqual('xhr')
+    })
+
+    it('lets browserPreRequest.resourceType override a pre-set resourceType', async () => {
+      const ctx = {
+        req: {
+          proxiedUrl: 'https://www.cypress.io/',
+          browserPreRequest: undefined,
+          resourceType: 'xhr',
+          headers: [],
+        },
+        res: {
+          off: vi.fn(),
+          once: vi.fn(),
+        },
+        shouldCorrelatePreRequests: () => true,
+        getPreRequest: vi.fn().mockImplementation((cb) => {
+          cb({
+            browserPreRequest: {
+              resourceType: 'fetch',
+            },
+          })
+        }),
+      }
+
+      await testMiddleware([CorrelateBrowserPreRequest], ctx)
+      expect(ctx.req.resourceType).toEqual('fetch')
+    })
+
     it('errors when the request is destroyed prior to receiving a pre-request', () => {
       const ctx = {
         req: {
@@ -957,64 +1157,56 @@ describe('http/request-middleware', () => {
     })
   })
 
-  describe('SendRequestOutgoing', () => {
-    const { SendRequestOutgoing } = RequestMiddleware
+  describe('RedirectToClientRouteIfUnloaded', () => {
+    const { RedirectToClientRouteIfUnloaded } = RequestMiddleware
+    const clientRoute = '/__/'
 
-    let ctx
-
-    beforeEach(() => {
-      const headers = {}
-
-      ctx = {
-        onError: vi.fn(),
-        request: {
-          create: (opts) => {
-            return {
-              inputArgs: opts,
-              on: (event, callback) => {
-                if (event === 'response') {
-                  callback({ request: { timings: {} } })
-                }
-              },
-            }
-          },
-        },
+    function prepareContext ({ hasAppUnloaded, isPrimarySuperDomainOrigin }: { hasAppUnloaded: boolean, isPrimarySuperDomainOrigin: boolean }) {
+      return {
         req: {
-          body: '{}',
-          headers,
-          socket: {
-            on: () => {},
-          },
-        },
+          proxiedUrl: 'http://localhost:3500/fixtures/auth/index.html',
+          cookies: hasAppUnloaded ? { '__cypress.unload': 'true' } : {},
+        } as Partial<CypressIncomingRequest>,
         res: {
-          on: (event, listener) => {},
-          off: (event, listener) => {},
-        } as Partial<CypressOutgoingResponse>,
-        remoteStates,
+          on: vi.fn(),
+          off: vi.fn(),
+          redirect: vi.fn(),
+        } as any,
+        config: {
+          clientRoute,
+        },
+        remoteStates: {
+          isPrimarySuperDomainOrigin: vi.fn().mockReturnValue(isPrimarySuperDomainOrigin),
+        },
       }
+    }
+
+    it('redirects to the client route when the app has unloaded and the request is the primary super domain origin', async () => {
+      const ctx = prepareContext({ hasAppUnloaded: true, isPrimarySuperDomainOrigin: true })
+
+      await testMiddleware([RedirectToClientRouteIfUnloaded], ctx)
+
+      expect(ctx.res.redirect).toHaveBeenCalledWith(clientRoute)
     })
 
-    describe('same-origin file request', () => {
-      beforeEach(() => {
-        ctx.getFileServerToken = () => 'abcd1234'
-        ctx.req.proxiedUrl = 'https://www.cypress.io/file'
-        ctx.remoteStates.set({
-          origin: 'https://www.cypress.io',
-          strategy: 'file',
-        } as any)
-      })
+    it('does NOT redirect when the app has unloaded but the request is NOT the primary super domain origin', async () => {
+      // a stale `__cypress.unload` cookie can linger on a previously-primary
+      // domain (Firefox's `unload` event is unreliable). A later cross-origin
+      // AUT navigation back to that domain must be served, not redirected to
+      // the client route, otherwise the AUT is bounced to the Cypress specs UI.
+      const ctx = prepareContext({ hasAppUnloaded: true, isPrimarySuperDomainOrigin: false })
 
-      it('adds `x-cypress-authorization` header', async () => {
-        await testMiddleware([SendRequestOutgoing], ctx)
-        expect(ctx.req.headers['x-cypress-authorization']).toEqual('abcd1234')
-      })
+      await testMiddleware([RedirectToClientRouteIfUnloaded], ctx)
 
-      it('handles nil fileServer token', async () => {
-        ctx.getFileServerToken = () => undefined
+      expect(ctx.res.redirect).not.toHaveBeenCalled()
+    })
 
-        await testMiddleware([SendRequestOutgoing], ctx)
-        expect(ctx.req.headers['x-cypress-authorization']).toBeUndefined()
-      })
+    it('does NOT redirect when the app has not unloaded', async () => {
+      const ctx = prepareContext({ hasAppUnloaded: false, isPrimarySuperDomainOrigin: true })
+
+      await testMiddleware([RedirectToClientRouteIfUnloaded], ctx)
+
+      expect(ctx.res.redirect).not.toHaveBeenCalled()
     })
   })
 })

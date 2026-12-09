@@ -1,25 +1,28 @@
 import _ from 'lodash'
 import os from 'os'
-import md5 from 'md5'
+import { createHash } from 'node:crypto'
 import path from 'path'
 import debugModule from 'debug'
 import Promise from 'bluebird'
 import lockFileModule from 'lockfile'
 import { fs } from './fs'
 import * as env from './env'
-import exit from './exit'
 import pQueue from 'p-queue'
+import { GracefulExit } from './graceful-exit'
+import type { ExitStepKey } from './graceful-exit'
+
 const lockFile = Promise.promisifyAll(lockFileModule)
 
 const debugVerbose = debugModule('cypress-verbose:server:util:file')
 
 const DEBOUNCE_LIMIT = 1000
 const LOCK_TIMEOUT = 2000
+const UNPAIRED_SURROGATE = /\p{Cs}/u
 
 function getUid () {
   try {
-    // @ts-expect-error - process.geteuid is defined
-    return process.geteuid()
+    // eslint-disable-next-line no-restricted-properties
+    return process.geteuid?.() ?? 1
   } catch (err) {
     // process.geteuid() can fail, return a constant
     // @see https://github.com/cypress-io/cypress/issues/17415
@@ -33,6 +36,8 @@ export class File {
   _queue!: pQueue
   _cache!: Record<string, any>
   _lastRead!: number
+  /** Set while a lock may be held; removed in `_unlock` so GracefulExit steps do not accumulate per unused File. */
+  _gracefulExitStepKey: ExitStepKey | null = null
   path: string
 
   static noopFile = {
@@ -53,19 +58,28 @@ export class File {
       throw new Error('Must specify path to file when creating new FileUtil()')
     }
 
+    // update() encodes every unpaired surrogate as U+FFFD, so files whose paths differ only in those characters would share one lock file.
+    if (UNPAIRED_SURROGATE.test(options.path)) {
+      throw new Error(`Expected file path to be well-formed UTF-16, found an unpaired surrogate in ${JSON.stringify(options.path)}`)
+    }
+
     this.path = options.path
     this.initialize()
 
-    exit.ensure(() => {
+    // Preserve prior behavior of invoking GracefulExit.addStep from the constructor (see file_spec),
+    // but do not leave a registered step until we actually take a lock — avoids orphaned teardown steps.
+    const ctorExitKey = GracefulExit.addStep(async () => {
       return lockFile.unlockSync(this._lockFilePath)
-    })
+    }, 'unlock lockfile')
+
+    GracefulExit.removeStep(ctorExitKey)
   }
 
   initialize () {
     // If multiple users write to a specific directory is os.tmpdir, permission errors can arise.
     // Instead, we make a user specific directory with os.tmpdir.
     this._lockFileDir = path.join(os.tmpdir(), `cypress-${getUid()}`)
-    this._lockFilePath = path.join(this._lockFileDir, `${md5(this.path)}.lock`)
+    this._lockFilePath = path.join(this._lockFileDir, `${createHash('md5').update(this.path).digest('hex')}.lock`)
 
     this._queue = new pQueue({ concurrency: 1 })
 
@@ -74,6 +88,11 @@ export class File {
   }
 
   __resetForTest () {
+    if (this._gracefulExitStepKey) {
+      GracefulExit.removeStep(this._gracefulExitStepKey)
+      this._gracefulExitStepKey = null
+    }
+
     this._queue.clear()
     lockFile.unlockSync(this._lockFilePath)
     this.initialize()
@@ -231,7 +250,7 @@ export class File {
     .then(() => {
       debugVerbose('write %s', this.path)
 
-      // @ts-expect-error
+      // @ts-expect-error - outputJsonAsync comes from promisifying fs-extra and is not in its types
       return fs.outputJsonAsync(this.path, this._cache, { spaces: 2 })
     })
     .finally(() => {
@@ -245,11 +264,17 @@ export class File {
     debugVerbose('attempt to get lock on %s', this.path)
 
     return fs
-    // @ts-expect-error
     .ensureDirAsync(this._lockFileDir)
     .then(() => {
       // polls every 100ms up to 2000ms to obtain lock, otherwise rejects
       return lockFile.lockAsync(this._lockFilePath, { wait: LOCK_TIMEOUT })
+    })
+    .then(() => {
+      if (!this._gracefulExitStepKey) {
+        this._gracefulExitStepKey = GracefulExit.addStep(async () => {
+          return lockFile.unlockSync(this._lockFilePath)
+        }, 'unlock lockfile')
+      }
     })
     .finally(() => {
       return debugVerbose('getting lock succeeded or failed for %s', this.path)
@@ -266,6 +291,11 @@ export class File {
       debugVerbose(`unlock timeout error for %s`, this._lockFilePath)
     })
     .finally(() => {
+      if (this._gracefulExitStepKey) {
+        GracefulExit.removeStep(this._gracefulExitStepKey)
+        this._gracefulExitStepKey = null
+      }
+
       return debugVerbose('unlock succeeded or failed for %s', this.path)
     })
   }

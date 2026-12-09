@@ -1,10 +1,13 @@
 import _ from 'lodash'
 import { action } from 'mobx'
 import { observer } from 'mobx-react'
-import React, { MouseEvent, useCallback, useEffect, useRef } from 'react'
+import type { MouseEvent } from 'react'
+import React, { useCallback, useEffect, useRef } from 'react'
 
-import events, { Events } from '../lib/events'
-import { RunnablesError, RunnablesErrorModel } from './runnable-error'
+import type { Events } from '../lib/events'
+import events from '../lib/events'
+import type { RunnablesErrorModel } from './runnable-error'
+import { RunnablesError } from './runnable-error'
 import Runnable, { shouldShowConnectionDots } from './runnable-and-suite'
 import type { RunnablesStore, RunnableArray } from './runnables-store'
 import type { StatsStore } from '../header/stats-store'
@@ -80,7 +83,7 @@ const RunnablesEmptyState = ({ spec, studioEnabled, eventManager = events }: Run
         </>
       )}
       <hr />
-      <p>Need help? Learn how to <a className='help-link' href='https://on.cypress.io/intro' target='_blank'>test your application</a> with Cypress</p>
+      <p>Need help? Learn how to <a className='help-link' href='https://on.cypress.io/intro' target='_blank' rel='noreferrer'>test your application</a> with Cypress</p>
     </div>
   )
 }
@@ -88,11 +91,10 @@ const RunnablesEmptyState = ({ spec, studioEnabled, eventManager = events }: Run
 interface RunnablesListProps {
   runnables: RunnableArray
   studioEnabled: boolean
-  canSaveStudioLogs: boolean
   spec: Cypress.Cypress['spec']
 }
 
-const RunnablesList: React.FC<RunnablesListProps> = observer(({ runnables, studioEnabled, canSaveStudioLogs, spec }: RunnablesListProps) => {
+const RunnablesList: React.FC<RunnablesListProps> = observer(({ runnables, studioEnabled, spec }: RunnablesListProps) => {
   return (
     <div className='wrap'>
       <ul className='runnables'>
@@ -100,7 +102,6 @@ const RunnablesList: React.FC<RunnablesListProps> = observer(({ runnables, studi
           (<Runnable
             key={runnable.id}
             model={runnable}
-            canSaveStudioLogs={canSaveStudioLogs}
             studioEnabled={studioEnabled}
             shouldShowConnectingDots={shouldShowConnectionDots(runnables, runnable, index)}
             spec={spec}
@@ -117,12 +118,11 @@ interface RunnablesContentProps {
   spec: Cypress.Cypress['spec']
   error?: RunnablesErrorModel
   studioEnabled: boolean
-  canSaveStudioLogs: boolean
   appState?: AppState
   statsStore: StatsStore
 }
 
-const RunnablesContent: React.FC<RunnablesContentProps> = observer(({ runnablesStore, spec, error, studioEnabled, canSaveStudioLogs, appState, statsStore }: RunnablesContentProps) => {
+const RunnablesContent: React.FC<RunnablesContentProps> = observer(({ runnablesStore, spec, error, studioEnabled, appState, statsStore }: RunnablesContentProps) => {
   const { isReady, runnables, runnablesHistory } = runnablesStore
 
   if (!isReady) {
@@ -151,7 +151,6 @@ const RunnablesContent: React.FC<RunnablesContentProps> = observer(({ runnablesS
     <RunnablesList
       runnables={isRunning ? runnables : runnablesHistory[specPath]}
       studioEnabled={studioEnabled}
-      canSaveStudioLogs={canSaveStudioLogs}
       spec={spec}
     />
   )
@@ -167,10 +166,9 @@ interface RunnablesProps {
   scroller: Scroller
   appState?: AppState
   studioEnabled: boolean
-  canSaveStudioLogs: boolean
 }
 
-const Runnables: React.FC<RunnablesProps> = observer(({ appState, scroller, error, runnablesStore, spec, studioEnabled, canSaveStudioLogs, statsStore }) => {
+const Runnables: React.FC<RunnablesProps> = observer(({ appState, scroller, error, runnablesStore, spec, studioEnabled, statsStore }) => {
   const containerRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -190,6 +188,7 @@ const Runnables: React.FC<RunnablesProps> = observer(({ appState, scroller, erro
     // so we pass maybeHandleScroll. If we don't, Cypress blows up with an error like
     // `A container must be set on the scroller with scroller.setContainer(container)`
     scroller.setContainer(containerRef.current as Element, maybeHandleScroll)
+  // eslint-disable-next-line @eslint-react/exhaustive-deps -- the scroller container is set once, on mount
   }, [])
 
   return (
@@ -198,7 +197,6 @@ const Runnables: React.FC<RunnablesProps> = observer(({ appState, scroller, erro
         appState={appState}
         runnablesStore={runnablesStore}
         studioEnabled={studioEnabled}
-        canSaveStudioLogs={canSaveStudioLogs}
         spec={spec}
         error={error}
         statsStore={statsStore}

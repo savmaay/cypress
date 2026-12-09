@@ -114,6 +114,10 @@ const processRunOptions = (options: any = {}): string[] => {
     args.push('--parallel')
   }
 
+  if (options.passWithNoTests) {
+    args.push('--pass-with-no-tests')
+  }
+
   if (options.posixExitCodes) {
     args.push('--posix-exit-codes')
   }
@@ -189,6 +193,7 @@ const runModule = {
 
         return spawnStart(args, {
           dev: options.dev,
+          headless: !options.headed,
         })
       } catch (err: any) {
         if (err.details) {

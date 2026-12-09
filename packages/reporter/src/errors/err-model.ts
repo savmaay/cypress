@@ -32,6 +32,7 @@ export interface ErrProps {
   templateType: string
   codeFrame: CodeFrame
   docsUrlTitle: string | null
+  triggerAction: 'loginModal' | 'projectConnectModal' | null
 }
 
 export default class Err {
@@ -41,11 +42,10 @@ export default class Err {
   parsedStack: ParsedStackLine[] | null = null
   docsUrl = '' as string | string[]
   templateType = ''
-  // @ts-ignore
-  codeFrame: CodeFrame
+  codeFrame?: CodeFrame
   isRecovered: boolean = false
   docsUrlTitle: string | null = null
-
+  triggerAction: 'loginModal' | 'projectConnectModal' | null = null
   constructor (props?: Partial<ErrProps>) {
     makeObservable(this, {
       name: observable,
@@ -59,6 +59,7 @@ export default class Err {
       displayMessage: computed,
       isCommandErr: computed,
       docsUrlTitle: observable,
+      triggerAction: observable,
     })
 
     this.update(props)
@@ -69,7 +70,7 @@ export default class Err {
   }
 
   get isCommandErr () {
-    return /(AssertionError|CypressError)/.test(this.name)
+    return /AssertionError|CypressError/.test(this.name)
   }
 
   update (props?: Partial<ErrProps>) {
@@ -83,6 +84,7 @@ export default class Err {
     if (props.templateType) this.templateType = props.templateType
     if (props.codeFrame) this.codeFrame = props.codeFrame
     if (props.docsUrlTitle) this.docsUrlTitle = props.docsUrlTitle
+    if (props.triggerAction) this.triggerAction = props.triggerAction
     this.isRecovered = !!props.isRecovered
   }
 }

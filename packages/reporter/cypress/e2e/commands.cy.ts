@@ -1,7 +1,19 @@
+import { MobxRunnerStore } from '@packages/app/src/store/mobx-runner-store'
 import { EventEmitter } from 'events'
-import { RootRunnable } from '../../src/runnables/runnables-store'
+import type { RootRunnable } from '../../src/runnables/runnables-store'
 import { addCommand } from '../support/utils'
+import type { RenderProps } from '../../src/commands/command-model'
 import { MAX_VISIBILITY_CHECK_ELEMENTS } from '@packages/types'
+
+type CommandIndicator = NonNullable<RenderProps['indicator']>
+
+const runnerStore = new MobxRunnerStore()
+
+runnerStore.setSpec({
+  name: 'foo',
+  absolute: '/foo/bar',
+  relative: 'foo/bar',
+})
 
 describe('commands', { viewportHeight: 1000 }, () => {
   let runner: EventEmitter
@@ -18,13 +30,7 @@ describe('commands', { viewportHeight: 1000 }, () => {
     cy.visit('/').then((win) => {
       win.render({
         runner,
-        runnerStore: {
-          spec: {
-            name: 'foo',
-            absolute: '/foo/bar',
-            relative: 'foo/bar',
-          },
-        },
+        runnerStore,
       })
     })
 
@@ -150,7 +156,7 @@ describe('commands', { viewportHeight: 1000 }, () => {
       wallClockStartedAt: inProgressStartedAt,
     })
 
-    const indicators = ['successful', 'pending', 'aborted', 'bad']
+    const indicators: CommandIndicator[] = ['successful', 'pending', 'aborted', 'bad']
 
     indicators.forEach((indicator, index) => {
       addCommand(runner, {
@@ -300,7 +306,7 @@ describe('commands', { viewportHeight: 1000 }, () => {
   })
 
   it('shows message indicator when specified', () => {
-    const indicators = ['successful', 'pending', 'aborted', 'bad']
+    const indicators: CommandIndicator[] = ['successful', 'pending', 'aborted', 'bad']
 
     indicators.forEach((indicator) => {
       addCommand(runner, {
@@ -314,8 +320,8 @@ describe('commands', { viewportHeight: 1000 }, () => {
     })
 
     indicators.forEach((indicator) => {
-      cy.contains(`${indicator} indicator`).closest('.command').find('.command-message .fa-circle')
-      .should('have.class', 'far')
+      cy.contains(`${indicator} indicator`).closest('.command').find('.command-message .command-message-indicator')
+      .should('have.class', 'font-awesome-icon-circle-regular')
       .should('have.class', `command-message-indicator-${indicator}`)
     })
 
@@ -323,7 +329,7 @@ describe('commands', { viewportHeight: 1000 }, () => {
   })
 
   it('shows message indicator when specified and request went to origin', () => {
-    const indicators = ['successful', 'pending', 'aborted', 'bad']
+    const indicators: CommandIndicator[] = ['successful', 'pending', 'aborted', 'bad']
 
     indicators.forEach((indicator) => {
       addCommand(runner, {
@@ -338,8 +344,8 @@ describe('commands', { viewportHeight: 1000 }, () => {
     })
 
     indicators.forEach((indicator) => {
-      cy.contains(`${indicator} indicator`).closest('.command').find('.command-message .fa-circle')
-      .should('have.class', 'fas')
+      cy.contains(`${indicator} indicator`).closest('.command').find('.command-message .command-message-indicator')
+      .should('have.class', 'font-awesome-icon-circle-solid')
       .should('have.class', `command-message-indicator-${indicator}`)
     })
 
@@ -553,11 +559,11 @@ describe('commands', { viewportHeight: 1000 }, () => {
     })
 
     it('unpins after clicking again, does not re-print to the console', () => {
-      cy.spy(runner, 'emit')
+      const emit = cy.spy(runner, 'emit')
+
       cy.contains('#exists').click()
       cy.contains('#exists').click()
-      // @ts-ignore
-      cy.wrap(runner.emit.withArgs('runner:console:log')).should('be.calledOnce')
+      cy.wrap(emit.withArgs('runner:console:log')).should('be.calledOnce')
     })
 
     it('unpins after clicking another command, pins that one', () => {
@@ -961,17 +967,17 @@ describe('commands', { viewportHeight: 1000 }, () => {
       })
 
       it('unpins after clicking again, does not re-print to the console', () => {
-        cy.spy(runner, 'emit')
-        cy.get('.command-name-within').within(() => {
-          cy.contains('within').click()
-        })
+        const emit = cy.spy(runner, 'emit')
 
         cy.get('.command-name-within').within(() => {
           cy.contains('within').click()
         })
 
-        // @ts-ignore
-        cy.wrap(runner.emit.withArgs('runner:console:log')).should('be.calledOnce')
+        cy.get('.command-name-within').within(() => {
+          cy.contains('within').click()
+        })
+
+        cy.wrap(emit.withArgs('runner:console:log')).should('be.calledOnce')
       })
 
       it('unpins after clicking another command, pins that one', () => {
@@ -1311,5 +1317,61 @@ describe('commands', { viewportHeight: 1000 }, () => {
 
       cy.percySnapshot()
     })
+  })
+})
+
+describe('cy.prompt command buttons', { viewportHeight: 1000 }, () => {
+  let runner: EventEmitter
+  let runnables: RootRunnable
+
+  const addPromptCommand = () => {
+    addCommand(runner, {
+      id: 200,
+      name: 'prompt',
+      message: 'cy.prompt instructions',
+      state: 'passed',
+    })
+  }
+
+  beforeEach(() => {
+    cy.fixture('runnables_commands').then((_runnables) => {
+      runnables = _runnables
+    })
+
+    runner = new EventEmitter()
+
+    cy.visit('/').then((win) => {
+      win.render({
+        runner,
+        runnerStore,
+      })
+    })
+
+    cy.get('.reporter.mounted').then(() => {
+      runner.emit('runnables:ready', runnables)
+      runner.emit('reporter:start', {})
+    })
+  })
+
+  it('shows the Feedback and Get Code buttons by default', () => {
+    addPromptCommand()
+
+    cy.get('.command-name-prompt').should('exist')
+    cy.get('.command-prompt-get-feedback').should('be.visible')
+    cy.get('.command-prompt-get-code').should('be.visible')
+  })
+
+  it('hides the buttons when cy.prompt actions are disabled (e.g. test replay)', () => {
+    // command.tsx reads the reporter's appState singleton, exposed as window.state
+    cy.window().then((win) => {
+      win.state.setCyPromptActionsEnabled(false)
+      addPromptCommand()
+    })
+
+    // command still renders; only the buttons are gated
+    cy.get('.command-name-prompt').should('exist')
+    cy.get('.command-prompt-get-code-feedback-container').should('not.exist')
+    cy.get('.command-prompt-get-feedback').should('not.exist')
+    cy.get('.command-prompt-get-code').should('not.exist')
   })
 })

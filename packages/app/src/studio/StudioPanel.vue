@@ -30,13 +30,16 @@
 </template>
 <script lang="ts" setup>
 import { ref, onMounted, onBeforeUnmount, watch, computed, h } from 'vue'
+import type { VNode } from 'vue'
 import { init, loadRemote, registerRemotes } from '@module-federation/runtime'
+import { federationShared } from '../runner/federationShared'
 import type { StudioAppDefaultShape, StudioPanelShape } from './studio-app-types'
 import type { UserProjectStatusStore } from '@cy/store/user-project-status-store'
 import LoadingStudioPanel from './LoadingStudioPanel.vue'
 import StudioErrorPanel from './StudioErrorPanel.vue'
 import type { EventManager } from '../runner/event-manager'
-import { useMutation, gql, UseMutationResponse } from '@urql/vue'
+import { useMutation, gql } from '@urql/vue'
+import type { UseMutationResponse } from '@urql/vue'
 import { IconCypressStudio } from '@cypress-design/vue-icon'
 import type { SpecDirtyDataStore } from '../store/spec-dirty-data-store'
 import { useSelectorPlaygroundStore } from '../store/selector-playground-store'
@@ -47,7 +50,7 @@ import type { SnapshotStore } from '../runner/snapshot-store'
 // Mirrors the ReactDOM.Root type since incorporating those types
 // messes up vue typing elsewhere
 interface Root {
-  render: (element: JSX.Element) => void
+  render: (element: VNode) => void
   unmount: () => void
 }
 
@@ -70,6 +73,7 @@ const props = defineProps<{
   requestProjectAccessMutation: UseMutationResponse<any, any>
   specDirtyDataStore: SpecDirtyDataStore
   autSnapshotStore: SnapshotStore
+  pendingNavigationResume?: (() => void) | null
 }>()
 
 interface StudioApp { default: StudioAppDefaultShape }
@@ -143,6 +147,7 @@ const maybeRenderReactComponent = () => {
     isSelectorPlaygroundOpen: isSelectorPlaygroundOpen.value,
     onCloseSelectorPlayground,
     autSnapshotStore: props.autSnapshotStore,
+    pendingNavigationResume: props.pendingNavigationResume,
   })
 
   // Store the react root in a weak map keyed by the container. We do this so that we have a reference
@@ -163,6 +168,7 @@ watch(() => props.canAccessStudioAI, maybeRenderReactComponent)
 watch(() => props.cloudStudioSessionId, maybeRenderReactComponent)
 watch(() => isSelectorPlaygroundOpen.value, maybeRenderReactComponent)
 watch(() => props.autSnapshotStore.isSnapshotPinned, maybeRenderReactComponent)
+watch(() => props.pendingNavigationResume, maybeRenderReactComponent)
 
 const unmountReactComponent = () => {
   if (!ReactStudioPanel.value || !container.value) {
@@ -187,17 +193,7 @@ init({
     entry: '/__cypress-studio/app-studio.js',
     shareScope: 'default',
   }],
-  shared: {
-    react: {
-      scope: 'default',
-      version: '18.3.1',
-      lib: () => window.UnifiedRunner.React,
-      shareConfig: {
-        singleton: true,
-        requiredVersion: '^18.3.1',
-      },
-    },
-  },
+  shared: federationShared,
   name: 'app',
 })
 

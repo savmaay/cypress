@@ -1,11 +1,20 @@
+import { MobxRunnerStore } from '@packages/app/src/store/mobx-runner-store'
 import { EventEmitter } from 'events'
 import { itHandlesFileOpening } from '../support/utils'
-import Err from '../../src/errors/err-model'
-import { RootRunnable } from '../../src/runnables/runnables-store'
+import type Err from '../../src/errors/err-model'
+import type { RootRunnable } from '../../src/runnables/runnables-store'
+
+const runnerStore = new MobxRunnerStore()
+
+runnerStore.setSpec({
+  name: 'foo.js',
+  relative: 'relative/path/to/foo.js',
+  absolute: '/absolute/path/to/foo.js',
+})
 
 describe('test errors', () => {
   let commandErr: Partial<Err>
-  let setError: Function
+  let setError: (err: Partial<Err>) => void
   let runnablesWithErr: RootRunnable
   let runner: EventEmitter
 
@@ -16,8 +25,8 @@ describe('test errors', () => {
     runner = new EventEmitter()
 
     cy.visit('/').then((win) => {
-      setError = (err: Error) => {
-        // @ts-ignore
+      setError = (err) => {
+        // @ts-expect-error - RootRunnable types suites as optional, and the fixture error is a Partial<Err>, not a full ErrProps
         runnablesWithErr.suites[0].tests[0].err = err
 
         cy.get('.reporter.mounted').then(() => {
@@ -28,13 +37,7 @@ describe('test errors', () => {
 
       win.render({
         runner,
-        runnerStore: {
-          spec: {
-            name: 'foo.js',
-            relative: 'relative/path/to/foo.js',
-            absolute: '/absolute/path/to/foo.js',
-          },
-        },
+        runnerStore,
       })
     })
   })
@@ -45,12 +48,12 @@ describe('test errors', () => {
     })
 
     it('clicking prints to console', () => {
-      cy.spy(runner, 'emit')
-      cy.get('.runnable-err-print').click().should(() => {
-        expect(runner.emit).to.be.calledWith('runner:console:error')
+      const emit = cy.spy(runner, 'emit')
 
-        // @ts-ignore
-        const err = runner.emit.withArgs('runner:console:error').lastCall.args[1].err
+      cy.get('.runnable-err-print').click().should(() => {
+        expect(emit).to.be.calledWith('runner:console:error')
+
+        const err = emit.withArgs('runner:console:error').lastCall.args[1].err
 
         expect(err.message).to.equal(commandErr.message)
         expect(err.stack).to.equal(commandErr.stack)
@@ -290,7 +293,7 @@ describe('test errors', () => {
     })
   })
 
-  describe('code frames', () => {
+  describe('code frame fallbacks', () => {
     it('does not show code frame when not included on error', () => {
       commandErr.codeFrame = undefined
       setError(commandErr)
@@ -301,7 +304,7 @@ describe('test errors', () => {
     })
 
     it('falls back to text language class', () => {
-      // @ts-ignore
+      // @ts-expect-error - commandErr is a Partial<Err>, so codeFrame is optional
       commandErr.codeFrame.language = null
       setError(commandErr)
       cy
@@ -324,6 +327,36 @@ describe('test errors', () => {
 
       cy.get('.runnable-err-docs-url').should('have.attr', 'href', commandErr.docsUrl)
       cy.get('.runnable-err-docs-url').should('have.text', 'Custom title')
+    })
+  })
+
+  describe('trigger action', () => {
+    it('shows "Log in to Cypress Cloud." when triggerAction is loginModal', () => {
+      setError({ ...commandErr, triggerAction: 'loginModal' })
+
+      cy.get('.runnable-err-trigger-action').should('be.visible')
+      cy.get('.runnable-err-trigger-action').contains('Log in to Cypress Cloud.')
+    })
+
+    it('shows "Connect project to Cypress Cloud." when triggerAction is projectConnectModal', () => {
+      setError({ ...commandErr, triggerAction: 'projectConnectModal' })
+
+      cy.get('.runnable-err-trigger-action').should('be.visible')
+      cy.get('.runnable-err-trigger-action').contains('Connect project to Cypress Cloud.')
+    })
+
+    it('does not show trigger action when triggerAction is not set', () => {
+      setError(commandErr)
+
+      cy.get('.runnable-err-trigger-action').should('not.exist')
+    })
+
+    it('emits open:login:connect:modal when trigger action link is clicked', () => {
+      setError({ ...commandErr, triggerAction: 'loginModal' })
+
+      cy.spy(runner, 'emit')
+      cy.get('.runnable-err-trigger-action a').click()
+      cy.wrap(runner.emit).should('be.calledWith', 'open:login:connect:modal', { utmMedium: 'Reporter Error Learn More' })
     })
   })
 })

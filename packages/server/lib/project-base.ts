@@ -10,12 +10,12 @@ import * as config from './config'
 import * as errors from './errors'
 import preprocessor from './plugins/preprocessor'
 import runEvents from './plugins/run_events'
-import Reporter from './reporter'
 import * as savedState from './saved_state'
 import { SocketCt } from './socket-ct'
 import { SocketE2E } from './socket-e2e'
 import { ensureProp } from './util/class-helpers'
 import * as system from './util/system'
+import { cypressSessions } from './cypress-sessions'
 import type {
   BannersState,
   FoundBrowser,
@@ -29,12 +29,12 @@ import type {
   VideoRecording,
   AutomationCommands,
 } from '@packages/types'
-import { DataContext, getCtx } from '@packages/data-context'
-import { createHmac } from 'crypto'
+import type { DataContext } from '@packages/data-context'
+import { getCtx } from '@packages/data-context'
+import { createHmac, randomUUID } from 'crypto'
 import { ServerBase } from './server-base'
 import type Protocol from 'devtools-protocol'
 import type { ServiceWorkerClientEvent } from '@packages/proxy/lib/http/util/service-worker-manager'
-import { v4 } from 'uuid'
 import { StudioLifecycleManager } from './cloud/studio/StudioLifecycleManager'
 import { CyPromptLifecycleManager } from './cloud/cy-prompt/CyPromptLifecycleManager'
 import { telemetryManager } from './cloud/studio/telemetry/TelemetryManager'
@@ -45,10 +45,12 @@ import type { StudioInitOptions } from './types/studio'
 export interface Cfg extends ReceivedCypressOptions {
   projectId?: string
   projectRoot: string
+  blockHosts?: Cypress.ResolvedConfigOptions['blockHosts']
   proxyServer?: Cypress.RuntimeConfigOptions['proxyUrl']
   fileServerFolder?: Cypress.ResolvedConfigOptions['fileServerFolder']
   testingType: TestingType
   isDefaultProtocolEnabled?: boolean
+  isInteractive?: boolean
   hideCommandLog?: boolean
   hideRunnerUi?: boolean
   exit?: boolean
@@ -169,21 +171,27 @@ export class ProjectBase extends EE {
     process.chdir(this.projectRoot)
 
     this._server = new ServerBase(cfg)
-    if (cfg.experimentalPromptCommand) {
-      const cyPromptLifecycleManager = new CyPromptLifecycleManager()
 
-      cyPromptLifecycleManager.initializeCyPromptManager({
+    const isSimulatedOpenMode = !!process.env.CYPRESS_INTERNAL_SIMULATE_OPEN_MODE
+
+    // cy.prompt requires both an authenticated user and a projectId. In open mode
+    // the user can still log in or add a projectId to their config, so we download
+    // the bundle eagerly. A run's config is fixed, so without a projectId there is
+    // no way to reach a usable state and downloading the bundle is wasted work.
+    if (!cfg.isTextTerminal || isSimulatedOpenMode || cfg.projectId || process.env.CYPRESS_LOCAL_CY_PROMPT_PATH) {
+      new CyPromptLifecycleManager().initializeCyPromptManager({
         cloudDataSource: this.ctx.cloud,
         ctx: this.ctx,
         record: this.options.record,
         key: this.options.key,
+        projectId: cfg.projectId,
       })
     }
 
     if ((!cfg.isTextTerminal || process.env.CYPRESS_INTERNAL_SIMULATE_OPEN_MODE) && this.testingType === 'e2e') {
       const studioLifecycleManager = new StudioLifecycleManager()
 
-      studioLifecycleManager.initializeStudioManager({
+      await studioLifecycleManager.initializeStudioManager({
         cloudDataSource: this.ctx.cloud,
         cfg,
         debugData: this.configDebugData,
@@ -211,9 +219,12 @@ export class ProjectBase extends EE {
       cfg.port = port
 
       // and set all the urls again
-      _.extend(cfg, config.setUrls(cfg))
+      _.extend(cfg, config.setUrls(cfg, this.testingType))
     }
 
+    // The network path is per-launch and per-browser, so it is unknown here and
+    // the proxy address must always be available; the launch layer decides which
+    // browsers actually receive it. `omitConfigKeys` keeps it out of run results.
     cfg.proxyServer = cfg.proxyUrl
 
     // store the cfg from
@@ -252,6 +263,12 @@ export class ProjectBase extends EE {
       reporterOptions: cfg.reporterOptions,
       projectRoot: this.projectRoot,
     })
+
+    // Cypress sessions only apply to an interactive (`cypress open`) session that an
+    // external tool can attach to; skip it for headless `cypress run`.
+    if (!cfg.isTextTerminal) {
+      await cypressSessions.addSession({ projectRoot: this.projectRoot, serverPort: port, testingType: this.testingType })
+    }
 
     await this.saveState(stateToSave)
 
@@ -322,6 +339,7 @@ export class ProjectBase extends EE {
 
     await Promise.all([
       this.server?.close(),
+      cypressSessions.remove(),
     ])
 
     this._isServerOpen = false
@@ -343,6 +361,9 @@ export class ProjectBase extends EE {
     if (!report) {
       return
     }
+
+    // the reporter loads mocha, which open mode only needs once a spec runs
+    const { Reporter }: typeof import('./reporter') = require('./reporter')
 
     try {
       Reporter.loadReporter(reporter, projectRoot)
@@ -482,7 +503,7 @@ export class ProjectBase extends EE {
 
         // Only need a new session if Studio is being entered from a non-opened
         // state. If the test is being re-run, we use the existing session
-        const cloudStudioSessionId = sessionId ?? v4()
+        const cloudStudioSessionId = sessionId ?? randomUUID()
 
         try {
           const isStudioReady = this.ctx.coreData.studioLifecycleManager?.isStudioReady()
@@ -516,7 +537,7 @@ export class ProjectBase extends EE {
             this.protocolManager.setupProtocol()
             this.protocolManager.beforeSpec({
               ...this.spec,
-              instanceId: v4(),
+              instanceId: randomUUID(),
             })
 
             telemetryManager.mark(INITIALIZATION_MARK_NAMES.CONNECT_PROTOCOL_TO_BROWSER_START)
@@ -597,7 +618,12 @@ export class ProjectBase extends EE {
 
         if (this._recordTests) {
           this._protocolManager?.addRunnables(runnables)
-          await this._recordTests?.(runnables, cb)
+          // when test-level rerun optimization is armed, this resolves to the
+          // full titles of the tests that will actually execute; tell the
+          // reporter to omit the rest from what it reports to Cloud
+          const filteredTests = await this._recordTests?.(runnables, cb)
+
+          reporterInstance?.setTestFilter(filteredTests)
 
           this._recordTests = null
 
@@ -669,9 +695,15 @@ export class ProjectBase extends EE {
     return !!this.browser
   }
 
-  setCurrentSpecAndBrowser (spec, browser: FoundBrowser) {
+  async setCurrentSpecAndBrowser (spec, browser: FoundBrowser, useBrowserNetworkInterception: boolean) {
     this.spec = spec
     this.browser = browser
+
+    // Awaited so the browser cannot launch and issue its first request while the
+    // CDP Fetch runtime is still installed: a proxy-path launch has to have its
+    // https proxy (first call may generate the root CA) and the shared network
+    // pointers handed back to the proxy runtime before then.
+    await this._server?.setNetworkMode(useBrowserNetworkInterception)
 
     if (this.browser.family !== 'chromium') {
       // If we're not in chromium, our strategy for correlating service worker prerequests doesn't work in non-chromium browsers (https://github.com/cypress-io/cypress/issues/28079)
@@ -696,7 +728,7 @@ export class ProjectBase extends EE {
 
   async initializeConfig (): Promise<Cfg> {
     this.ctx.lifecycleManager.setAndLoadCurrentTestingType(this.testingType)
-    let theCfg: Cfg = {
+    const theCfg: Cfg = {
       ...(await this.ctx.lifecycleManager.getFullInitialConfig()),
       testingType: this.testingType,
     } as Cfg // ?? types are definitely wrong here I think
@@ -714,7 +746,7 @@ export class ProjectBase extends EE {
     return this._cfg
   }
 
-  // returns project config (user settings + defaults + cypress.config.{js,ts,mjs,cjs})
+  // returns project config (user settings + defaults + cypress.config.{js,ts,mjs,cjs,mts,cts})
   // with additional object "state" which are transient things like
   // window width and height, DevTools open or not, etc.
   getConfig (): Cfg {
@@ -726,15 +758,22 @@ export class ProjectBase extends EE {
 
     const isDefaultProtocolEnabled = this._protocolManager?.isProtocolEnabled ?? false
 
+    const simulateOpenMode = !!process.env.CYPRESS_INTERNAL_SIMULATE_OPEN_MODE
+
     const hideRunnerUi = (
       (this.options?.args?.runnerUi === false ||
       (isDefaultProtocolEnabled && this._cfg.isTextTerminal && !this.options?.args?.runnerUi)) &&
-      !process.env.CYPRESS_INTERNAL_SIMULATE_OPEN_MODE
+      !simulateOpenMode
     )
 
     // hide the command log if explicitly requested or if we are hiding the runner
     const hideCommandLog = this._cfg.env?.NO_COMMAND_LOG === 1 || hideRunnerUi
 
+    // isInteractive must be computed here and serialized via HtmlDataSource (see
+    // getPropertiesFromServerConfig) because cfg.env is not sent to the browser.
+    // The driver reads this top-level value at bootstrap; it cannot rely on
+    // config.env.INTERNAL_SIMULATE_OPEN_MODE. When CYPRESS_INTERNAL_SIMULATE_OPEN_MODE
+    // is set, run mode should behave like open mode in the driver (retries, stack traces, etc.).
     return {
       ...this._cfg,
       remote: this.remoteStates?.current() ?? {} as Cypress.RemoteState,
@@ -742,6 +781,7 @@ export class ProjectBase extends EE {
       testingType: this.ctx.coreData.currentTestingType ?? 'e2e',
       specs: [],
       isDefaultProtocolEnabled,
+      isInteractive: !this._cfg.isTextTerminal || simulateOpenMode,
       hideCommandLog,
       hideRunnerUi,
     }
@@ -769,9 +809,9 @@ export class ProjectBase extends EE {
       throw new Error('Missing project root')
     }
 
-    let state = await savedState.create(options.type === 'project' ? this.projectRoot : undefined, this.cfg.isTextTerminal)
+    const state = await savedState.create(options.type === 'project' ? this.projectRoot : undefined, this.cfg.isTextTerminal)
 
-    state.set(stateChanges)
+    await state.set(stateChanges)
     this.cfg.state = await state.get()
 
     return this.cfg.state

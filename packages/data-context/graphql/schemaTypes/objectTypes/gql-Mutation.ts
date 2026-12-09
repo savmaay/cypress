@@ -1,4 +1,4 @@
-import { arg, booleanArg, enumType, idArg, mutationType, nonNull, stringArg, list, intArg } from 'nexus'
+import { arg, booleanArg, idArg, mutationType, nonNull, stringArg, list, intArg } from 'nexus'
 import { Wizard } from './gql-Wizard'
 import { CodeGenTypeEnum, TestingTypeEnum, PreferencesTypeEnum } from '../enumTypes'
 import { FileDetailsInput } from '../inputTypes/gql-FileDetailsInput'
@@ -38,26 +38,6 @@ export const mutation = mutationType({
         await ctx.lifecycleManager.refreshLifecycle().catch((e) => ctx.lifecycleManager.onLoadError(e))
 
         return {}
-      },
-    })
-
-    t.field('devRelaunch', {
-      type: 'Boolean',
-      description: 'Development only: Triggers or dismisses a prompted refresh by touching the file watched by our development scripts',
-      args: {
-        action: nonNull(enumType({
-          name: 'DevRelaunchAction',
-          members: ['trigger', 'dismiss'],
-        }).asArg()),
-      },
-      resolve: async (_, args, ctx) => {
-        if (args.action === 'trigger') {
-          ctx.actions.dev.triggerRelaunch()
-        } else {
-          ctx.actions.dev.dismissRelaunch()
-        }
-
-        return true
       },
     })
 
@@ -291,6 +271,21 @@ export const mutation = mutationType({
       },
     })
 
+    t.field('signup', {
+      type: Query,
+      description: 'Sign up and auth with Cypress Cloud',
+      args: {
+        utmMedium: nonNull(stringArg()),
+        utmContent: stringArg(),
+        utmSource: nonNull(stringArg()),
+      },
+      resolve: async (_, args, ctx) => {
+        await ctx.actions.auth.signup(args.utmSource, args.utmMedium, args.utmContent)
+
+        return {}
+      },
+    })
+
     t.field('logout', {
       type: Query,
       description: 'Log out of Cypress Cloud',
@@ -324,7 +319,7 @@ export const mutation = mutationType({
       },
       resolve: async (_, args, ctx) => {
         ctx.actions.wizard.resetWizard()
-        let path = args.path
+        const path = args.path
 
         if (!path) {
           await ctx.actions.project.addProjectFromElectronNativeFolderSelect()
@@ -460,8 +455,8 @@ export const mutation = mutationType({
       args: {
         path: nonNull(stringArg()),
       },
-      resolve: (_, args, ctx) => {
-        ctx.actions.project.openDirectoryInIDE(args.path)
+      resolve: async (_, args, ctx) => {
+        await ctx.actions.project.openDirectoryInIDE(args.path)
 
         return true
       },
@@ -488,8 +483,8 @@ export const mutation = mutationType({
           type: FileDetailsInput,
         })),
       },
-      resolve: (_, args, ctx) => {
-        ctx.actions.file.openFile(
+      resolve: async (_, args, ctx) => {
+        await ctx.actions.file.openFile(
           args.input.filePath,
           args.input.line || 1,
           args.input.column || 1,
@@ -518,6 +513,21 @@ export const mutation = mutationType({
         await ctx.lifecycleManager.refreshLifecycle()
 
         return {}
+      },
+    })
+
+    t.field('clearAutoProvisionedProjectId', {
+      description: 'Clear the auto-provisioned project ID after the user dismisses the manual setup modal',
+      type: 'Boolean',
+      resolve: (_, __, ctx) => {
+        ctx.update((coreData) => {
+          coreData.autoProvisionedProjectId = null
+        })
+
+        ctx.emitter.toApp()
+        ctx.emitter.toLaunchpad()
+
+        return true
       },
     })
 
@@ -637,24 +647,6 @@ export const mutation = mutationType({
       },
     })
 
-    t.boolean('_clearCloudCache', {
-      description: 'Internal use only, clears the cloud cache',
-      resolve: (source, args, ctx) => {
-        ctx.cloud.reset()
-
-        return true
-      },
-    })
-
-    t.json('_showUrqlCache', {
-      description: 'Internal use only, clears the cloud cache',
-      resolve: async (source, args, ctx) => {
-        const { data } = await ctx.cloud.getCache()
-
-        return data
-      },
-    })
-
     t.boolean('setRunAllSpecs', {
       description: 'List of specs to run for the "Run All Specs" Feature',
       args: {
@@ -721,7 +713,7 @@ export const mutation = mutationType({
         })))),
       },
       resolve: (source, args, ctx) => {
-        ctx.coreData.cloudProject.testsForRunResults = args.testsBySpec.reduce<{[index: string]: string[]}>((acc, spec) => {
+        ctx.coreData.cloudProject.testsForRunResults = args.testsBySpec.reduce<{ [index: string]: string[] }>((acc, spec) => {
           acc[spec.specPath] = spec.tests
 
           return acc

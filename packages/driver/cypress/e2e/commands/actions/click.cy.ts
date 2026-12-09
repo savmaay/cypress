@@ -11,9 +11,10 @@ import {
   shouldBeCalled,
   shouldBeCalledOnce,
   shouldNotBeCalled,
+  spyOnDriverSetTimeout,
 } from '../../../support/utils'
 
-const { _, $, Promise } = Cypress
+const { _, $ } = Cypress
 
 const fail = function (str) {
   throw new Error(str)
@@ -544,7 +545,7 @@ describe('src/cy/commands/actions/click', () => {
 
       cy.get('button:first span').click()
 
-      if (Cypress.browser.name === 'chrome') {
+      if (isChromium116OrLater) {
         cy.getAll('btn', 'mouseenter mousedown mouseup').each(shouldBeCalled)
       }
 
@@ -658,20 +659,22 @@ describe('src/cy/commands/actions/click', () => {
     })
 
     it('inserts artificial delay of 50ms', () => {
-      cy.spy(Promise, 'delay')
+      const setTimeout = spyOnDriverSetTimeout()
 
       cy.get('#button').click().then(() => {
-        expect(Promise.delay).to.be.calledWith(50)
+        expect(setTimeout).to.be.calledWith(Cypress.sinon.match.func, 50)
       })
     })
 
     it('delays 50ms before resolving', () => {
+      let setTimeout
+
       cy.$$('button:first').on('click', () => {
-        cy.spy(Promise, 'delay')
+        setTimeout = spyOnDriverSetTimeout()
       })
 
       cy.get('button:first').click({ multiple: true }).then(() => {
-        expect(Promise.delay).to.be.calledWith(50, 'click')
+        expect(setTimeout).to.be.calledWith(Cypress.sinon.match.func, 50)
       })
     })
 
@@ -726,8 +729,7 @@ describe('src/cy/commands/actions/click', () => {
           expect(timeout.callCount).to.eq(0)
 
           done()
-        }
-        , 100)
+        }, 100)
       })
 
       cy.get('#sequential-clicks a').click({ multiple: true })
@@ -1263,101 +1265,6 @@ describe('src/cy/commands/actions/click', () => {
         })
       })
 
-      it('does not scroll when scrollBehavior is false in options', () => {
-        cy.get('input:first').then((el) => {
-          cy.spy(el[0], 'scrollIntoView')
-        })
-
-        cy.get('input:first').click({ scrollBehavior: false })
-
-        cy.get('input:first').then((el) => {
-          expect(el[0].scrollIntoView).not.to.be.called
-        })
-      })
-
-      it('can specify scrollBehavior bottom in config', { scrollBehavior: 'bottom' }, () => {
-        cy.get('input:first').then((el) => {
-          cy.spy(el[0], 'scrollIntoView')
-        })
-
-        cy.get('input:first').click()
-
-        cy.get('input:first').then((el) => {
-          expect(el[0].scrollIntoView).calledWith({ block: 'end' })
-        })
-      })
-
-      it('can specify scrollBehavior center in config', { scrollBehavior: 'center' }, () => {
-        cy.get('input:first').then((el) => {
-          cy.spy(el[0], 'scrollIntoView')
-        })
-
-        cy.get('input:first').click()
-
-        cy.get('input:first').then((el) => {
-          expect(el[0].scrollIntoView).calledWith({ block: 'center' })
-        })
-      })
-
-      it('can specify scrollBehavior nearest in config', { scrollBehavior: 'nearest' }, () => {
-        cy.get('input:first').then((el) => {
-          cy.spy(el[0], 'scrollIntoView')
-        })
-
-        cy.get('input:first').click()
-
-        cy.get('input:first').then((el) => {
-          expect(el[0].scrollIntoView).calledWith({ block: 'nearest' })
-        })
-      })
-
-      it('does not scroll when scrollBehavior is false in config', { scrollBehavior: false }, () => {
-        cy.get('input:first').then((el) => {
-          cy.spy(el[0], 'scrollIntoView')
-        })
-
-        cy.get('input:first').click()
-
-        cy.get('input:first').then((el) => {
-          expect(el[0].scrollIntoView).not.to.be.called
-        })
-      })
-
-      it('calls scrollIntoView by default', () => {
-        cy.get('input:first').then((el) => {
-          cy.spy(el[0], 'scrollIntoView')
-        })
-
-        cy.get('input:first').click()
-
-        cy.get('input:first').then((el) => {
-          expect(el[0].scrollIntoView).to.be.calledWith({ block: 'start' })
-        })
-      })
-
-      it('errors when scrollBehavior is false and element is out of view and is clicked', (done) => {
-        cy.on('fail', (err) => {
-          expect(err.message).to.include('`cy.click()` failed because the center of this element is hidden from view')
-          expect(cy.state('window').scrollY).to.equal(0)
-          expect(cy.state('window').scrollX).to.equal(0)
-
-          done()
-        })
-
-        // make sure the input is out of view
-        const $body = cy.$$('body')
-
-        $('<div>Long block 5</div>')
-        .css({
-          height: '500px',
-          border: '1px solid red',
-          marginTop: '10px',
-          width: '100%',
-        }).prependTo($body)
-
-        cy.get('input:first').click({ scrollBehavior: false, timeout: 200 })
-      })
-
       it('can force click on hidden elements', () => {
         cy.get('button:first').invoke('hide').click({ force: true })
       })
@@ -1680,7 +1587,7 @@ describe('src/cy/commands/actions/click', () => {
       })
 
       it('passes config.animationDistanceThreshold to $actionability.ensureElIsNotAnimating', () => {
-        let old = Cypress.config('animationDistanceThreshold')
+        const old = Cypress.config('animationDistanceThreshold')
 
         Cypress.config('animationDistanceThreshold', 1000)
 
@@ -1692,6 +1599,19 @@ describe('src/cy/commands/actions/click', () => {
             Cypress.config('animationDistanceThreshold', old)
           }
         })
+      })
+
+      // https://github.com/cypress-io/cypress/issues/565
+      it('scrolls a table cell under fixed and sticky headers into view in a small viewport', () => {
+        cy.viewport(400, 400)
+        cy.visit('/fixtures/issue-565.html')
+        cy.get('td:first').click()
+      })
+
+      // https://github.com/cypress-io/cypress/issues/8279
+      it('can click a button inside a large div with tabindex=0 without scrolling', () => {
+        cy.visit('/fixtures/issue-8279.html')
+        cy.get('#clickme').click()
       })
 
       describe('scroll-behavior', () => {
@@ -1779,16 +1699,13 @@ describe('src/cy/commands/actions/click', () => {
             this.lastLog = log
           }
         })
-
-        null
       })
 
       it('eventually passes the assertion', () => {
         cy.$$('button:first').click(function () {
           _.delay(() => {
             $(this).addClass('clicked')
-          }
-          , 50)
+          }, 50)
 
           return false
         })
@@ -1807,8 +1724,7 @@ describe('src/cy/commands/actions/click', () => {
         cy.$$('button').click(function () {
           _.delay(() => {
             $(this).addClass('clicked')
-          }
-          , 50)
+          }, 50)
 
           return false
         })
@@ -3354,15 +3270,18 @@ describe('mouse state', () => {
           y: 9,
         }
 
+        // div.item spans the viewport, so its center moves with the scrollbar width (0 for overlay scrollbars)
+        const firefoxCenterX = cy.state('document').documentElement.clientWidth / 2
+
         // TODO: add back assertion on Y values
         const coordsFirefox = {
-          clientX: 494,
+          clientX: firefoxCenterX,
           clientY: 10,
-          pageX: 494,
+          pageX: firefoxCenterX,
           pageY: 226,
-          screenX: 494,
+          screenX: firefoxCenterX,
           screenY: 10,
-          x: 494,
+          x: firefoxCenterX,
           y: 10,
         }
 

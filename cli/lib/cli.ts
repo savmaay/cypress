@@ -27,6 +27,14 @@ function unknownOption (this: any, flag: string, type: string = 'option'): void 
   logger.error(`  error: unknown ${type}:`, flag)
   logger.error()
   this.outputHelp()
+
+  // A command that took exitOverride() means to handle its own failure — exiting
+  // here would skip the rest of its run, including anything it does on the way
+  // out. `cypress tap` relies on this to report the invocation before leaving.
+  if (this._exitCallback) {
+    this._exitCallback(new commander.CommanderError(1, 'commander.unknownOption', `unknown ${type}: ${flag}`))
+  }
+
   process.exit(1)
 }
 commander.Command.prototype.unknownOption = unknownOption
@@ -111,22 +119,29 @@ const descriptions: any = {
   cacheSize: 'Used with the list command to show the sizes of the cached folders',
   ciBuildId: 'the unique identifier for a run on your CI provider. typically a "BUILD_ID" env var. this value is automatically detected for most CI providers',
   component: 'runs component tests',
-  config: 'sets configuration values. separate multiple values with a comma. overrides any value in cypress.config.{js,ts,mjs,cjs}.',
-  configFile: 'path to script file where configuration values are set. defaults to "cypress.config.{js,ts,mjs,cjs}".',
+  config: 'sets configuration values. separate multiple values with a comma. overrides any value in cypress.config.{js,ts,mjs,cjs,mts,cts}.',
+  configFile: 'path to script file where configuration values are set. defaults to "cypress.config.{js,ts,mjs,cjs,mts,cts}".',
   detached: 'runs Cypress application in detached mode',
   dev: 'runs cypress in development and bypasses binary check',
   e2e: 'runs end to end tests',
-  env: 'sets environment variables. separate multiple values with a comma. overrides any value in cypress.config.{js,ts,mjs,cjs} or cypress.env.json',
-  expose: 'sets exposed public configuration variables. separate multiple values with a comma. overrides any value in cypress.config.{js,ts,mjs,cjs}',
+  env: 'sets environment variables. separate multiple values with a comma. overrides any value in cypress.config.{js,ts,mjs,cjs,mts,cts} or cypress.env.json',
+  expose: 'sets exposed public configuration variables. separate multiple values with a comma. overrides any value in cypress.config.{js,ts,mjs,cjs,mts,cts}',
   exit: 'keep the browser open after tests finish',
   forceInstall: 'force install the Cypress binary',
   global: 'force Cypress into global mode as if it were globally installed',
   group: 'a named group for recorded runs in Cypress Cloud',
   headed: 'displays the browser instead of running headlessly',
   headless: 'hide the browser instead of running headed (default for cypress run)',
+  openHeadless: 'starts a session for cypress tap to drive, with the browser headless and the Cypress window hidden so neither takes focus. requires --e2e or --component, and a browser from --browser or defaultBrowser in the config. the session runs until its process is stopped',
+  inspect: 'enable the Node.js inspector to debug the Cypress development process. only available when used with --dev',
+  inspectBrk: 'enable the Node.js inspector and break before the Cypress development process starts. only available when used with --dev',
+  session: 'target a local Cypress session by its process id (PID)',
+  json: 'print the raw JSON result instead of the human-readable rendering',
+  tapTimeout: 'how long to wait on any single call into the Cypress session, in milliseconds (default 30000)',
   key: 'your secret Record Key. you can omit this if you set a CYPRESS_RECORD_KEY environment variable.',
   parallel: 'enables concurrent runs and automatic load balancing of specs across multiple machines or processes',
-  port: 'runs Cypress on a specific port. overrides any value in cypress.config.{js,ts,mjs,cjs}.',
+  passWithNoTests: 'pass when no tests are found',
+  port: 'runs Cypress on a specific port. overrides any value in cypress.config.{js,ts,mjs,cjs,mts,cts}.',
   project: 'path to the project',
   posixExitCodes: 'use POSIX exit codes for error handling',
   quiet: 'run quietly, using only the configured reporter',
@@ -148,6 +163,7 @@ const knownCommands = [
   'install',
   'open',
   'run',
+  'tap',
   'verify',
   '-v',
   '--version',
@@ -260,6 +276,7 @@ const addCypressRunCommand = (program: any): any => {
   .option('--headless', text('headless'))
   .option('--no-exit', text('exit'))
   .option('--parallel', text('parallel'))
+  .option('--pass-with-no-tests', text('passWithNoTests'))
   .option('-p, --port <port>', text('port'))
   .option('-P, --project <project-path>', text('project'))
   .option('--posix-exit-codes', text('posixExitCodes'))
@@ -271,7 +288,6 @@ const addCypressRunCommand = (program: any): any => {
   .option('-o, --reporter-options <reporter-options>', text('reporterOptions'))
   .option('-s, --spec <spec>', text('spec'))
   .option('-t, --tag <tag>', text('tag'))
-  .option('--dev', text('dev'), coerceFalse)
 }
 
 const addCypressOpenCommand = (program: any): any => {
@@ -288,16 +304,29 @@ const addCypressOpenCommand = (program: any): any => {
   .option('-e, --env <env>', text('env'))
   .option('-x, --expose <expose>', text('expose'))
   .option('--global', text('global'))
+  .option('--headless', text('openHeadless'))
   .option('-p, --port <port>', text('port'))
   .option('-P, --project <project-path>', text('project'))
-  .option('--dev', text('dev'), coerceFalse)
 }
 
-const maybeAddInspectFlags = (program: any): any => {
-  if (process.argv.includes('--dev')) {
+// `--dev`, `--inspect` and `--inspect-brk` are internal flags used when
+// developing Cypress itself. They are intentionally hidden from the public
+// `--help` output and only registered when `--dev` is actually passed, so that
+// released versions don't advertise flags that error for end users.
+// See https://github.com/cypress-io/cypress/issues/21320
+const maybeAddDevFlag = (program: any, args: string[]): any => {
+  if (args.includes('--dev')) {
+    return program.option('--dev', text('dev'), coerceFalse)
+  }
+
+  return program
+}
+
+const maybeAddInspectFlags = (program: any, args: string[]): any => {
+  if (args.includes('--dev')) {
     return program
-    .option('--inspect', 'Node option')
-    .option('--inspect-brk', 'Node option')
+    .option('--inspect', text('inspect'))
+    .option('--inspect-brk', text('inspectBrk'))
   }
 
   return program
@@ -347,7 +376,7 @@ const cliModule = {
       debug('creating program parser')
       const program = createProgram()
 
-      maybeAddInspectFlags(addCypressRunCommand(program))
+      maybeAddInspectFlags(maybeAddDevFlag(addCypressRunCommand(program), cliArgs), cliArgs)
       .action((...fnArgs: any[]) => {
         debug('parsed Cypress run %o', fnArgs)
         const options = parseVariableOpts(fnArgs, cliArgs)
@@ -388,7 +417,7 @@ const cliModule = {
       debug('creating program parser')
       const program = createProgram()
 
-      maybeAddInspectFlags(addCypressOpenCommand(program))
+      maybeAddInspectFlags(maybeAddDevFlag(addCypressOpenCommand(program), cliArgs), cliArgs)
       .action((...fnArgs: any[]) => {
         debug('parsed Cypress open %o', fnArgs)
         const options = parseVariableOpts(fnArgs, cliArgs)
@@ -414,21 +443,7 @@ const cliModule = {
       args = process.argv
     }
 
-    const { CYPRESS_INTERNAL_ENV, CYPRESS_DOWNLOAD_USE_CA } = process.env
-
-    if (process.env.CYPRESS_DOWNLOAD_USE_CA) {
-      let msg = `
-        ${logSymbols.warning} Warning: It looks like you're setting CYPRESS_DOWNLOAD_USE_CA=${CYPRESS_DOWNLOAD_USE_CA}
-
-        The environment variable "CYPRESS_DOWNLOAD_USE_CA" is no longer required to be set.
-        
-        You can safely unset this environment variable.
-      `
-
-      logger.log()
-      logger.warn(stripIndent(msg))
-      logger.log()
-    }
+    const { CYPRESS_INTERNAL_ENV } = process.env
 
     if (!util.isValidCypressInternalEnvValue(CYPRESS_INTERNAL_ENV)) {
       debug('invalid CYPRESS_INTERNAL_ENV value', CYPRESS_INTERNAL_ENV)
@@ -441,7 +456,7 @@ const cliModule = {
     if (util.isNonProductionCypressInternalEnvValue(CYPRESS_INTERNAL_ENV)) {
       debug('non-production CYPRESS_INTERNAL_ENV value', CYPRESS_INTERNAL_ENV)
 
-      let msg = `
+      const msg = `
         ${logSymbols.warning} Warning: It looks like you're passing CYPRESS_INTERNAL_ENV=${CYPRESS_INTERNAL_ENV}
 
         The environment variable "CYPRESS_INTERNAL_ENV" is reserved and should only be used internally.
@@ -477,7 +492,7 @@ const cliModule = {
     .command('version')
     .description(text('version')))
 
-    maybeAddInspectFlags(addCypressOpenCommand(program))
+    maybeAddInspectFlags(maybeAddDevFlag(addCypressOpenCommand(program), args), args)
     .action(async (opts: any) => {
       debug('opening Cypress')
 
@@ -490,7 +505,7 @@ const cliModule = {
       }
     })
 
-    maybeAddInspectFlags(addCypressRunCommand(program))
+    maybeAddInspectFlags(maybeAddDevFlag(addCypressRunCommand(program), args), args)
     .action(async (...fnArgs: any[]) => {
       debug('running Cypress with args %o', fnArgs)
       try {
@@ -517,13 +532,12 @@ const cliModule = {
       }
     })
 
-    program
+    maybeAddDevFlag(program
     .command('verify')
     .usage('[options]')
     .description(
       'Verifies that Cypress is installed correctly and executable',
-    )
-    .option('--dev', text('dev'), coerceFalse)
+    ), args)
     .action(async (opts: any) => {
       const defaultOpts = { force: true, welcomeMessage: false }
       const parsedOpts = util.parseOpts(opts)
@@ -581,10 +595,29 @@ const cliModule = {
     })
 
     program
+    .command('tap')
+    .usage('[command] [args...]')
+    .description('Discover, control, and query an open-mode Cypress session from the command line')
+    .helpOption(false)
+    .allowUnknownOption(true)
+    .option('-s, --session <pid>', text('session'), coerceAnyStringToInt)
+    .option('--json', text('json'))
+    .option('--timeout <ms>', text('tapTimeout'), coerceAnyStringToInt)
+    .action(async function (this: any, opts: any, args: string[]) {
+      try {
+        const { default: tapModule } = await import('./exec/tap')
+        const code = await tapModule.start(args || [], _.pick(opts, ['session', 'json', 'timeout']))
+
+        process.exit(code)
+      } catch (e: any) {
+        util.logErrorExit1(e)
+      }
+    })
+
+    maybeAddDevFlag(program
     .command('info')
     .usage('[command]')
-    .description('Prints Cypress and system information')
-    .option('--dev', text('dev'), coerceFalse)
+    .description('Prints Cypress and system information'), args)
     .action(async (opts: any) => {
       try {
         const code = await infoModule.start(opts)

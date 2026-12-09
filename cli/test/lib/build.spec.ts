@@ -1,14 +1,14 @@
 import { vi, describe, it, beforeEach, expect } from 'vitest'
 import fs from 'fs-extra'
 import semver from 'semver'
-import makeUserPackageFile from '../../scripts/build'
+import makeUserPackageFile from '../../scripts/prepare-package-json'
 
 vi.mock('fs-extra', async (importActual) => {
   const actual = await importActual()
 
   return {
     default: {
-      // @ts-expect-error
+      // @ts-expect-error - importActual returns unknown, so .default is untyped
       ...actual.default,
       readJson: vi.fn(),
       outputJson: vi.fn(),

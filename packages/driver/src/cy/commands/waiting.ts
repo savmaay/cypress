@@ -2,9 +2,10 @@ import _ from 'lodash'
 import Promise from 'bluebird'
 import { waitForRoute } from '../net-stubbing/wait-for-route'
 import { isDynamicAliasingPossible } from '../net-stubbing/aliasing'
-import ordinal from 'ordinal'
 
-import $errUtils, { type CypressError, type InternalCypressError } from '../../cypress/error_utils'
+import $errUtils from '../../cypress/error_utils'
+import type { CypressError, InternalCypressError } from '../../cypress/error_utils'
+import { delay } from '../../util/delay'
 import type { $Cy } from '../../cypress/cy'
 import type { StateFunc } from '../../cypress/state'
 import type { Log } from '../../cypress/log'
@@ -19,6 +20,19 @@ type waitOptions = {
   responseTimeout?: number
   timeout: number
   type?: 'request' | 'response'
+}
+
+const ordinalRules = new Intl.PluralRules('en-US', { type: 'ordinal' })
+
+const ordinalSuffixes: Partial<Record<Intl.LDMLPluralRule, string>> = {
+  one: 'st',
+  two: 'nd',
+  few: 'rd',
+  other: 'th',
+}
+
+export const ordinal = (num: number) => {
+  return `${num}${ordinalSuffixes[ordinalRules.select(num)]}`
 }
 
 const getNumRequests = (state: StateFunc, alias: string) => {
@@ -56,7 +70,7 @@ export default (Commands: Cypress.Commands, Cypress: Cypress.Cypress, cy: $Cy, s
     })
 
     return Promise
-    .delay(ms, 'wait')
+    .resolve(delay(ms))
     .return(subject)
   }
 
@@ -80,8 +94,7 @@ export default (Commands: Cypress.Commands, Cypress: Cypress.Cypress, cy: $Cy, s
 
     const checkForXhr = async function (
       alias: string,
-      type: 'request'|'response',
-      index: number,
+      type: 'request' | 'response',
       num: string,
       options: waitOptions,
     ) {
@@ -105,19 +118,11 @@ export default (Commands: Cypress.Commands, Cypress: Cypress.Cypress, cy: $Cy, s
         return req
       }
 
-      // append .type to the alias
-      const xhr = cy.getIndexedXhrByAlias(`${alias}.${type}`, index)
-
-      // return our xhr object
-      if (xhr) {
-        return xhr
-      }
-
       return cy.retry(() => {
-        return checkForXhr.apply(window, [alias, type, index, num, options])
+        return checkForXhr.apply(window, [alias, type, num, options])
       },
       // TODO: What should `_log`'s type be?
-      // @ts-expect-error - Incompatible types.
+      // @ts-expect-error - waitOptions is not assignable to retryOptions
       options)
     }
 
@@ -234,7 +239,7 @@ export default (Commands: Cypress.Commands, Cypress: Cypress.Cypress, cy: $Cy, s
           log.set('timeout', options.timeout)
         }
 
-        return checkForXhr(alias, 'request', index, num, options)
+        return checkForXhr(alias, 'request', num, options)
       }
 
       const waitForResponse = () => {
@@ -247,7 +252,7 @@ export default (Commands: Cypress.Commands, Cypress: Cypress.Cypress, cy: $Cy, s
           log.set('timeout', options.timeout)
         }
 
-        return checkForXhr(alias, 'response', index, num, options)
+        return checkForXhr(alias, 'response', num, options)
       }
 
       // if we were only waiting for the request
@@ -266,6 +271,13 @@ export default (Commands: Cypress.Commands, Cypress: Cypress.Cypress, cy: $Cy, s
       return waitForXhr(str, _.omit(options, 'error'))
     })
     .then((responses) => {
+      // cy.retry may resolve with undefined when the runnable has already
+      // ended (canceled or transitioned). Bail out rather than dereferencing
+      // undefined entries below.
+      if (responses.some((r) => r == null)) {
+        return
+      }
+
       // if we only asked to wait for one alias
       // then return that, else return the array of xhr responses
       const ret = responses.length === 1 ? responses[0] : ((resp) => {
@@ -327,7 +339,7 @@ export default (Commands: Cypress.Commands, Cypress: Cypress.Cypress, cy: $Cy, s
     return new Promise((resolve, reject) => {
       Cypress.specBridgeCommunicator.once('wait:for:xhr:end', (responsesOrErr) => {
         // determine if this is an error by checking if there is a spec bridge error
-        if (responsesOrErr.hasSpecBridgeError) {
+        if (responsesOrErr?.hasSpecBridgeError) {
           delete responsesOrErr.hasSpecBridgeError
           if (options.log) {
             // skip this 'wait' log since it was already added through the primary

@@ -10,8 +10,14 @@ import relativeTime from 'dayjs/plugin/relativeTime'
 import chalk from 'chalk'
 import _ from 'lodash'
 import getFolderSize from './get-folder-size'
+import { SESSIONS_DIRNAME, pruneDeadSessionRecords } from '../cypress-sessions'
 
 dayjs.extend(relativeTime)
+
+// Subdirs under the cache root that are not binary version dirs. SESSIONS_DIRNAME
+// is sourced from cypress-sessions so a rename there can't silently make prune
+// treat the sessions dir as a stale binary cache and delete live records.
+const EXTERNAL_CACHE_ENTRIES = new Set(['bundles', SESSIONS_DIRNAME])
 
 // output colors for the table
 const colors = {
@@ -41,6 +47,8 @@ const prune = async (): Promise<void> => {
     const versions = await fs.readdir(cacheDir)
 
     for (const version of versions) {
+      if (EXTERNAL_CACHE_ENTRIES.has(version)) continue
+
       if (version !== checkedInBinaryVersion) {
         deletedBinary = true
 
@@ -55,6 +63,8 @@ const prune = async (): Promise<void> => {
     } else {
       logger.always(`No binary caches found to prune.`)
     }
+
+    await pruneDeadSessionRecords()
   } catch (e: any) {
     if (e.code === 'ENOENT') {
       logger.always(`No Cypress cache was found at ${cacheDir}. Nothing to prune.`)

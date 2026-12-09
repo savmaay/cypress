@@ -2,8 +2,8 @@ import _ from 'lodash'
 import cs from 'classnames'
 import Markdown from 'markdown-it'
 import { observer } from 'mobx-react'
-import React, { useState, useEffect } from 'react'
-import Tooltip from '@cypress/react-tooltip'
+import React, { useState, useEffect, useCallback } from 'react'
+import Tooltip from '../lib/tooltip'
 import Button from '@cypress-design/react-button'
 
 import appState from '../lib/app-state'
@@ -25,11 +25,12 @@ import ChevronIcon from '@packages/frontend-shared/src/assets/icons/chevron-down
 import HiddenIcon from '@packages/frontend-shared/src/assets/icons/general-eye-closed_x16.svg'
 import PinIcon from '@packages/frontend-shared/src/assets/icons/object-pin_x16.svg'
 import RunningIcon from '@packages/frontend-shared/src/assets/icons/status-running_x16.svg'
-import { IconTechnologyAngleBrackets } from '@cypress-design/react-icon'
+import { IconGeneralChatBubble, IconTechnologyAngleBrackets } from '@cypress-design/react-icon'
 import { SelfHealedBadge } from '../lib/selfHealedBadge'
+import { CircleRegularIcon, CircleSolidIcon } from '../lib/font-awesome-icons'
 
 const displayName = (model: CommandModel) => model.displayName || model.name
-const nameClassName = (name: string) => name.replace(/(\s+)/g, '-')
+const nameClassName = (name: string) => name.replace(/\s+/g, '-')
 
 const md = new Markdown()
 const mdOnlyHTML = new Markdown('zero').enable(['html_inline', 'html_block'])
@@ -41,7 +42,7 @@ const asterisksRegex = /^\*\*(.+?)\*\*$/gs
 // `expected **<span>** to have CSS property **background-color** with the value **rgb(0, 0, 0)**, but the value was **rgba(0, 0, 0, 0)**`
 // `expected **foo** to have length above **1** but got **0**`
 // `Custom message expected **<span>** to exist in the DOM`
-const assertionRegex = /^.*?expected | to[^\*]+| not[^\*]+| with[^\*]+|,? but[^\*]+/g
+const assertionRegex = /^.*?expected | to[^*]+| not[^*]+| with[^*]+|,? but[^*]+/g
 
 // used to format the display of command messages and error messages
 // we use markdown syntax within our error messages (code ticks, urls, etc)
@@ -51,7 +52,7 @@ export const formattedMessage = (message: string, name?: string) => {
 
   // if the command has url args, don't format those chars like __ and ~~
   if (name === 'visit' || name === 'request' || name === 'origin') {
-    return message
+    return _.escape(message)
   }
 
   // the command message is formatted as '(Optional Custom Msg:) expected <actual> to {assertion} <expected>'
@@ -73,7 +74,7 @@ export const formattedMessage = (message: string, name?: string) => {
     }
     // for assertions print the exact text so that characters like _ and *
     // are not escaped in the assertion display when comparing values
-    const result = assertionArray.flatMap((s, index) => [s, expectedActualArray()[index]])
+    const result = assertionArray.flatMap((s, index) => [_.escape(s), expectedActualArray()[index]])
 
     return result.join('')
   }
@@ -128,7 +129,7 @@ interface NavColumnsProps {
 const NavColumns: React.FC<NavColumnsProps> = observer(({ model, isPinned, toggleColumnPin }) => (
   <>
     <div className='command-number-column' onClick={toggleColumnPin}>
-      {model._isPending() && <RunningIcon data-cy="reporter-running-icon" className='fa-spin' />}
+      {model._isPending() && <RunningIcon data-cy="reporter-running-icon" className='command-running-icon' />}
       {(!model._isPending() && isPinned) && <PinIcon className='command-pin' />}
       {(!model._isPending() && !isPinned) && model.number}
     </div>
@@ -250,7 +251,7 @@ const Aliases: React.FC<AliasesProps> = observer(({ model }: AliasesProps) => {
 
         return (
           <Tag
-            key={alias}
+            key={String(alias)}
             content={aliases.join(', ')}
             type={model.aliasType}
             tooltipMessage={`${model.displayMessage} aliased as: ${aliases.map((alias) => `'${alias}'`).join(', ')}`}
@@ -264,6 +265,12 @@ const Aliases: React.FC<AliasesProps> = observer(({ model }: AliasesProps) => {
 
 Aliases.displayName = 'Aliases'
 
+const MessageIndicator = ({ indicator, wentToOrigin }: Pick<RenderProps, 'indicator' | 'wentToOrigin'>) => {
+  const Icon = wentToOrigin ? CircleSolidIcon : CircleRegularIcon
+
+  return <Icon className={`command-message-indicator command-message-indicator-${indicator}`} />
+}
+
 interface MessageProps {
   model: CommandModel
 }
@@ -271,18 +278,11 @@ interface MessageProps {
 const Message: React.FC<MessageProps> = observer(({ model }: MessageProps) => (
   <span className='command-message'>
     {!!model.renderProps.indicator && (
-      <i
-        className={
-          cs(
-            model.renderProps.wentToOrigin ? 'fas' : 'far',
-            'fa-circle',
-            `command-message-indicator-${model.renderProps.indicator}`,
-          )
-        }
-      />
+      <MessageIndicator indicator={model.renderProps.indicator} wentToOrigin={model.renderProps.wentToOrigin} />
     )}
     {!!model.displayMessage && <span
       className='command-message-text'
+      // eslint-disable-next-line @eslint-react/dom-no-dangerously-set-innerhtml -- markdown-it renders the command message, except for visit, request and origin, whose URL passes through unescaped
       dangerouslySetInnerHTML={{ __html: formattedMessage(model.displayMessage, model.name) }}
     />}
     {model.isSelfHealed && (
@@ -331,7 +331,7 @@ interface CommandProps {
   model: CommandModel
   aliasesWithDuplicates: Array<Alias> | null
   groupId?: number
-  scrollIntoView: Function
+  scrollIntoView: () => void
 }
 
 const CommandDetails: React.FC<CommandDetailsProps> = observer(({ model, groupId, aliasesWithDuplicates }) => (
@@ -344,8 +344,7 @@ const CommandDetails: React.FC<CommandDetailsProps> = observer(({ model, groupId
     {!!groupId && model.type === 'system' && model.state === 'failed' && <StateIcon data-cy='failed-icon-indicator' aria-hidden state={model.state} iconSize='12' />}
     {model.referencesAlias ?
       <AliasesReferences model={model} aliasesWithDuplicates={aliasesWithDuplicates} />
-      : <Message model={model} />
-    }
+      : <Message model={model} />}
   </span>
 ))
 
@@ -413,6 +412,7 @@ const Command: React.FC<CommandProps> = observer(({ model, aliasesWithDuplicates
     * @see https://github.com/cypress-io/cypress/issues/31530 for more details
     */
     scrollIntoView()
+  // eslint-disable-next-line @eslint-react/exhaustive-deps -- scrolls once, when the command is added
   }, [])
 
   if (model.group && groupId !== model.group) {
@@ -460,6 +460,23 @@ const Command: React.FC<CommandProps> = observer(({ model, aliasesWithDuplicates
     }
   }
 
+  const getFeedbackUrl = useCallback(
+    async () => {
+      try {
+        // @ts-expect-error - the declared backendRequestHandler type has an emitter parameter that the driver's implementation does not take
+        const result = await Cypress.backendRequestHandler(
+          'prompt:backend:request',
+          'prompt:get-feedback-url',
+        )
+
+        return result
+      } catch {
+        return 'https://on.cypress.io/report-cy-prompt-issue'
+      }
+    },
+    [],
+  )
+
   // snapshot rules
   //
   // 1. when we hover over a command, wait 50 ms
@@ -503,6 +520,8 @@ const Command: React.FC<CommandProps> = observer(({ model, aliasesWithDuplicates
   if (model.name === 'request' && model.event && !appState.showFetchRequests) {
     return null
   }
+
+  const shouldShowCodeButton = model.state === 'passed' || (model.state === 'failed' && model.err?.name && !['PromptDisabledError', 'PromptAuthenticationError', 'PromptUsageLimitError'].includes(model.err.name))
 
   return (
     <>
@@ -548,23 +567,49 @@ const Command: React.FC<CommandProps> = observer(({ model, aliasesWithDuplicates
                 <CommandDetails model={model} groupId={groupId} aliasesWithDuplicates={aliasesWithDuplicates} />
                 <CommandControls model={model} commandName={commandName} />
               </div>
-              {model.isCyPrompt && model.state === 'passed' && (
-                <Button
-                  variant="indigo-dark-mode"
-                  size="20"
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    events.emit('prompt:get-code', { testId: model.testId, logId: model.id })
-                  }}
-                  className="command-prompt-get-code mr-1 whitespace-nowrap"
+              {model.isCyPrompt && appState.cyPromptActionsEnabled && (
+                <div
+                  className='command-prompt-get-code-feedback-container'
+                  onClick={(e) => e.stopPropagation()}
                 >
-                  <IconTechnologyAngleBrackets
-                    className='command-prompt-get-code-indicator pr-1'
-                    size='16'
-                    strokeColor='white'
-                  />
-                  <span>Code</span>
-                </Button>
+                  <Button
+                    variant="outline-purple-dark-mode"
+                    size="20"
+                    onClick={async (e) => {
+                      e.stopPropagation()
+                      const result = await getFeedbackUrl()
+
+                      events.emit('external:open', result)
+                    }}
+                    className="command-prompt-get-feedback mr-1 whitespace-nowrap"
+                  >
+                    <IconGeneralChatBubble
+                      strokeColor="purple-400"
+                      fillColor="purple-900"
+                      size='16'
+                      className='pr-1'
+                    />
+                    <span>Feedback</span>
+                  </Button>
+                  {shouldShowCodeButton && (
+                    <Button
+                      variant="indigo-dark-mode"
+                      size="20"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        events.emit('prompt:get-code', { testId: model.testId, logId: model.id })
+                      }}
+                      className="command-prompt-get-code mr-1 whitespace-nowrap"
+                    >
+                      <IconTechnologyAngleBrackets
+                        className='command-prompt-get-code-indicator pr-1'
+                        size='16'
+                        strokeColor='white'
+                      />
+                      <span>Code</span>
+                    </Button>
+                  )}
+                </div>
               )}
             </div>
           </FlashOnClick>
@@ -591,7 +636,7 @@ const Command: React.FC<CommandProps> = observer(({ model, aliasesWithDuplicates
             testId={model.testId}
             commandId={model.id}
             // if the err is recovered and the current command is a log group, nest the test error within the group
-            groupLevel={model.group && model.hasChildren ? ++groupLevel : groupLevel}
+            groupLevel={model.group && model.hasChildren ? groupLevel + 1 : groupLevel}
           />
         </li>
       )}

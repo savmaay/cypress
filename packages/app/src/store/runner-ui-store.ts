@@ -1,14 +1,7 @@
 import { defineStore } from 'pinia'
 import { runnerConstants } from '../runner/runner-constants'
-
-export const automation = {
-  CONNECTING: 'CONNECTING',
-  MISSING: 'MISSING',
-  CONNECTED: 'CONNECTED',
-  DISCONNECTED: 'DISCONNECTED',
-} as const
-
-export type AutomationStatus = keyof typeof automation
+import { automation } from './automation-status'
+import type { AutomationStatus } from './automation-status'
 
 /**
  * Store for reactive properties used in the runner UI.
@@ -21,6 +14,7 @@ export type AutomationStatus = keyof typeof automation
 export interface RunnerUiState {
   showChooseExternalEditorModal: boolean
   autoScrollingEnabled: boolean
+  codeEditorLineWrap: boolean
   isSpecsListOpen: boolean
   showFetchRequests: boolean
   specListWidth: number
@@ -48,6 +42,7 @@ export const useRunnerUiStore = defineStore({
       randomString: `${Math.random()}`,
       hideCommandLog: window.__CYPRESS_CONFIG__.hideCommandLog,
       hideRunnerUi: window.__CYPRESS_CONFIG__.hideRunnerUi,
+      codeEditorLineWrap: false,
     }
   },
 

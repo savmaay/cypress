@@ -2,38 +2,45 @@
   "name": "@packages/net-stubbing",
   "version": "0.0.0-development",
   "private": true,
+  "license": "MIT",
   "main": "./lib/server",
+  "files": [
+    "lib"
+  ],
   "scripts": {
     "build-prod": "tsc --project .",
     "check-ts": "tsc --noEmit && yarn -s tslint",
     "clean-deps": "rimraf node_modules",
-    "lint": "eslint --ext .ts,.json, .",
+    "lint": "eslint",
     "test": "vitest",
     "test-debug": "vitest --inspect-brk --no-file-parallelism --test-timeout=0",
     "test-watch": "vitest watch",
     "tslint": "tslint --config ../ts/tslint.json --project ."
   },
+  "lint-staged": {
+    "**/*.{js,jsx,ts,tsx,json}": "eslint --fix"
+  },
   "dependencies": {
+    "@packages/network-interception": "0.0.0-development",
+    "@packages/socket": "0.0.0-development",
     "debug": "^4.4.0",
     "is-html": "^2.0.0",
     "istextorbinary": "6.0.0",
     "lodash": "^4.17.15",
     "mime": "^3.0.0",
-    "minimatch": "^3.1.2",
     "throttle": "^1.0.3"
   },
   "devDependencies": {
     "@packages/errors": "0.0.0-development",
+    "@packages/eslint-config": "0.0.0-development",
     "@packages/network": "0.0.0-development",
     "@packages/proxy": "0.0.0-development",
-    "@packages/server": "0.0.0-development",
     "@packages/telemetry": "0.0.0-development",
+    "@packages/vitest-setup": "0.0.0-development",
     "@types/mime": "^3.0.1",
+    "eslint": "^10.14.0",
+    "jiti": "^2.4.2",
     "vitest": "^3.2.4"
   },
-  "files": [
-    "lib"
-  ],
-  "license": "MIT",
   "nx": {}
 }

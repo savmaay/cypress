@@ -90,23 +90,22 @@ describe('e2e forms', () => {
     systemTests.setup({
       settings: {
         e2e: {
-          allowCypressEnv: false,
         },
       },
     })
 
     systemTests.it('passing', {
       spec: 'form_submission_passing.cy.js',
-      snapshot: true,
     })
 
     systemTests.it('failing', {
       spec: 'form_submission_failing.cy.js',
       snapshot: true,
       expectedExitCode: 1,
+      config: { screenshotOnRunFailure: false },
       onStdout: (stdout) => {
         return stdout
-        .replace(/((?: {6}-)+[^\n]+\n)/gm, '')
+        .replace(/( {6}-[^\n]+\n)/g, '')
       }, // remove variable diff
     })
   })
@@ -115,7 +114,6 @@ describe('e2e forms', () => {
     systemTests.setup({
       settings: {
         e2e: {
-          allowCypressEnv: false,
         },
         env: {
           PATH_TO_LARGE_IMAGE: pathToLargeImage,

@@ -5,7 +5,7 @@ describe('e2e typescript in spec and support file', function () {
 
   it('spec passes', function () {
     return systemTests.exec(this, {
-      project: 'coffee-react-interop',
+      project: 'react-webpack-interop',
       spec: 'typescript_passing.cy.ts',
       snapshot: true,
     })
@@ -17,7 +17,7 @@ describe('e2e typescript in spec and support file', function () {
       snapshot: true,
       expectedExitCode: 1,
       onStdout: (stdout) => {
-        stdout = stdout.replace(new RegExp('^(.*)npm/(webpack-batteries-included-preprocessor/node_modules/ts-loader/index.js)$', 'm'), ' * relative/path/to/$2')
+        stdout = stdout.replace(/^.*npm\/(webpack-batteries-included-preprocessor\/node_modules\/ts-loader\/index\.js)$/m, ' * relative/path/to/$1')
 
         return systemTests.normalizeWebpackErrors(stdout)
       },
@@ -28,6 +28,18 @@ describe('e2e typescript in spec and support file', function () {
     return systemTests.exec(this, {
       project: 'ts-proj',
       snapshot: true,
+    })
+  })
+
+  it('project passes with typescript 6', function () {
+    return systemTests.exec(this, {
+      project: 'ts-proj-6',
+    })
+  })
+
+  it('project passes with typescript 7', function () {
+    return systemTests.exec(this, {
+      project: 'ts-proj-7',
     })
   })
 

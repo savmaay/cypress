@@ -1,8 +1,10 @@
 import _ from 'lodash'
 import { action, computed, observable, makeObservable } from 'mobx'
 
-import Err, { ErrProps } from '../errors/err-model'
-import Instrument, { InstrumentProps } from '../instruments/instrument-model'
+import type { ErrProps } from '../errors/err-model'
+import Err from '../errors/err-model'
+import type { InstrumentProps } from '../instruments/instrument-model'
+import Instrument from '../instruments/instrument-model'
 import type { TimeoutID } from '../lib/types'
 import type { SessionProps } from '../sessions/sessions-model'
 
@@ -35,7 +37,6 @@ export interface CommandProps extends InstrumentProps {
   visible?: boolean
   wallClockStartedAt?: string
   hookId: string
-  isStudio?: boolean
   group?: number
   groupLevel?: number
   hasSnapshot?: boolean
@@ -55,12 +56,11 @@ export default class Command extends Instrument {
   wallClockStartedAt?: string
   children: Array<Command> = []
   hookId: string
-  isStudio: boolean
   group?: number
   groupLevel?: number
   hasSnapshot?: boolean
   hasConsoleProps?: boolean
-  _isOpen: boolean|null = null
+  _isOpen: boolean | null = null
 
   private _prevState: string | null | undefined = null
   private _pendingTimeout?: TimeoutID = undefined
@@ -130,9 +130,7 @@ export default class Command extends Instrument {
   }
 
   get isCyPrompt () {
-    // @ts-expect-error - experimentalPromptCommand is not typed until we
-    // release the feature
-    return Cypress.config('experimentalPromptCommand') && Cypress.config('isInteractive') && this.name === 'prompt'
+    return this.name === 'prompt'
   }
 
   constructor (props: CommandProps) {
@@ -151,7 +149,6 @@ export default class Command extends Instrument {
       wallClockStartedAt: observable,
       children: observable,
       hookId: observable,
-      isStudio: observable,
       group: observable,
       groupLevel: observable,
       hasSnapshot: observable,
@@ -182,7 +179,6 @@ export default class Command extends Instrument {
     this.visible = props.visible === undefined || props.visible
     this.wallClockStartedAt = props.wallClockStartedAt
     this.hookId = props.hookId
-    this.isStudio = !!props.isStudio
     this.group = props.group
     this.hasSnapshot = !!props.hasSnapshot
     this.hasConsoleProps = !!props.hasConsoleProps

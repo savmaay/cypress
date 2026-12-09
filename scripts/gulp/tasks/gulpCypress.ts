@@ -4,17 +4,13 @@
  *
  * @summary Gulp tasks to run the Cypress app.
  */
-import chokidar from 'chokidar'
 import path from 'path'
-import pDefer from 'p-defer'
-import fs from 'fs-extra'
-import { DevActions } from '@packages/data-context/src/actions/DevActions'
 
 import { monorepoPaths } from '../monorepoPaths'
 import { ENV_VARS } from '../gulpConstants'
 import { forked } from '../utils/childProcessUtils'
-import { exitAndRemoveProcess } from './gulpRegistry'
-import { ChildProcess, exec } from 'child_process'
+import type { ChildProcess } from 'child_process'
+import { exec } from 'child_process'
 
 const pathToCli = path.resolve(monorepoPaths.root, 'cli', 'bin', 'cypress')
 
@@ -26,7 +22,7 @@ const pathToCli = path.resolve(monorepoPaths.root, 'cli', 'bin', 'cypress')
  *------------------------------------------------------------------------**/
 
 export async function killExistingCypress () {
-  const dfd = pDefer()
+  const dfd = Promise.withResolvers()
   const child = exec('killall Cypress')
 
   child.on('error', dfd.resolve)
@@ -96,7 +92,6 @@ async function spawnCypressWithMode (
   const finalEnv: Record<string, string | undefined> = {
     ...process.env,
     ...env,
-    TS_NODE_COMPILER: 'typescript-cached-transpile',
   }
 
   return await forked(`cy:${mode}:${type}`, pathToCli, [mode, ...argv], {
@@ -108,94 +103,17 @@ async function spawnCypressWithMode (
 }
 
 /**------------------------------------------------------------------------
- *                            Watch Commands
- * Starts Cypress, but watches the GraphQL files, and restarts the server.
- *  * startCypressWatch - Normal `cypress open` command, with watching
+ *                            Dev Commands
+ *  * startCypressWatch - Normal `cypress open` command in dev mode. Exits
+ *    when Cypress exits; restart it to pick up server-side changes.
  *------------------------------------------------------------------------**/
 
 export async function startCypressWatch () {
-  let isClosing = false
-  let isRestarting = false
-  let child: ChildProcess | null = null
+  const child = await spawnCypressWithMode('open', 'dev', ENV_VARS.DEV)
 
-  async function startCypressWithListeners () {
-    child = await spawnCypressWithMode('open', 'dev', ENV_VARS.DEV)
-
-    child.on('exit', (code) => {
-      if (isClosing) {
-        process.exit(code ?? 0)
-      }
-    })
-
-    child.on('disconnect', () => {
-      child = null
-    })
-  }
-
-  // Ensure that the directory we're using to touch the file for update exists
-  fs.ensureDirSync(path.dirname(DevActions.CY_STATE_PATH))
-
-  function signalRestart () {
-    if (!child) {
-      startCypressWithListeners()
-    } else {
-      fs.writeFile(DevActions.CY_STATE_PATH, JSON.stringify(new Date().toString()))
-    }
-  }
-
-  /**
-   * We touch a file within
-   */
-  async function restartServer () {
-    if (isRestarting) {
-      return
-    }
-
-    const dfd = pDefer()
-
-    if (child) {
-      isRestarting = true
-      child.on('exit', dfd.resolve)
-      await exitAndRemoveProcess(child)
-    } else {
-      dfd.resolve()
-    }
-
-    await dfd.promise
-
-    if (child) {
-      child.removeAllListeners()
-    }
-
-    await startCypressWithListeners()
-    isRestarting = false
-  }
-
-  const watcher = chokidar.watch([
-    'packages/{graphql,data-context,scaffold-config}/src/**/*.{js,ts}',
-    'packages/server/lib/**/*.{js,ts}',
-  ], {
-    cwd: monorepoPaths.root,
-    ignored: /\.gen\.ts/,
-    ignoreInitial: true,
+  child.on('exit', (code) => {
+    process.exit(code ?? 0)
   })
-
-  watcher.on('add', signalRestart)
-  watcher.on('change', signalRestart)
-
-  process.on('beforeExit', () => {
-    isClosing = true
-    watcher.close()
-  })
-
-  const restartWatcher = chokidar.watch(DevActions.CY_TRIGGER_UPDATE, {
-    ignoreInitial: true,
-  })
-
-  restartWatcher.on('add', restartServer)
-  restartWatcher.on('change', restartServer)
-
-  await startCypressWithListeners()
 }
 
 export function wrapRunWithExit (proc: ChildProcess) {

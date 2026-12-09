@@ -1,6 +1,6 @@
 import { vi, describe, it, beforeAll, beforeEach, expect } from 'vitest'
 import _ from 'lodash'
-import stripAnsi from 'strip-ansi'
+import { stripVTControlCharacters as stripAnsi } from 'util'
 import Debug from 'debug'
 import os from 'node:os'
 
@@ -23,17 +23,16 @@ import {
 } from '../../src/project/utils'
 import { resetIssuedWarnings } from '../../src/browser'
 import path from 'node:path'
-import { Config } from '../../src/project/types'
+import type { Config } from '../../src/project/types'
 import fs from 'fs-extra'
 
 const debug = Debug('test')
 
 vi.mock('@packages/errors', async (importActual) => {
-  const actual = await importActual()
+  const actual = await importActual<typeof import('@packages/errors')>()
 
   return {
     default: {
-      // @ts-expect-error
       ...actual.default,
       throwErr: vi.fn(),
       warning: vi.fn(),
@@ -42,11 +41,10 @@ vi.mock('@packages/errors', async (importActual) => {
 })
 
 vi.mock('fs-extra', async (importActual) => {
-  const actual = await importActual()
+  const actual = await importActual<{ default: typeof import('fs-extra') }>()
 
   return {
     default: {
-      // @ts-expect-error
       ...actual.default,
       pathExists: vi.fn(),
     },
@@ -54,10 +52,9 @@ vi.mock('fs-extra', async (importActual) => {
 })
 
 vi.mock('../../src/project/utils', async (importActual) => {
-  const actual = await importActual()
+  const actual = await importActual<typeof import('../../src/project/utils')>()
 
   return {
-    // @ts-expect-error
     ...actual,
     resolveModule: vi.fn(),
   }
@@ -166,6 +163,8 @@ describe('config/src/project/utils', () => {
     it('does not return CYPRESS_RESERVED_ENV_VARS', () => {
       const envs = {
         CYPRESS_INTERNAL_ENV: 'value',
+        CYPRESS_INTERNAL_CLOUD_WORKSPACE_NUM: '4',
+        CYPRESS_AGENT_MODE: '1',
       } as unknown as NodeJS.ProcessEnv
 
       expect(getProcessEnvVars(envs)).toEqual({})
@@ -204,18 +203,68 @@ describe('config/src/project/utils', () => {
     })
   })
 
+  describe('CYPRESS_INTERNAL_EXPERIMENTAL_DRIVER', () => {
+    const getFilesByGlob = vi.fn().mockReturnValue(['path/to/file'])
+
+    beforeEach(() => {
+      vi.stubEnv('CYPRESS_INTERNAL_ENV', 'production')
+    })
+
+    it('enables the experimental driver when set', async () => {
+      vi.stubEnv('CYPRESS_INTERNAL_EXPERIMENTAL_DRIVER', '1')
+
+      const cfg = await mergeDefaults({ projectRoot: '/foo/bar/', supportFile: false, baseUrl: 'http://shop.example.com' }, {}, {}, getFilesByGlob)
+
+      expect(cfg.experimentalDriver).toBe(true)
+      expect(cfg.env).not.toHaveProperty('INTERNAL_EXPERIMENTAL_DRIVER')
+    })
+
+    it('ignores experimentalDriver in the config file', async () => {
+      const cfg = await mergeDefaults({ projectRoot: '/foo/bar/', supportFile: false, experimentalDriver: true }, {}, {}, getFilesByGlob)
+
+      expect(cfg).not.toHaveProperty('experimentalDriver')
+    })
+
+    it('requires baseUrl', () => {
+      vi.stubEnv('CYPRESS_INTERNAL_EXPERIMENTAL_DRIVER', 'true')
+
+      expect(() => mergeDefaults({ projectRoot: '/foo/bar/', supportFile: false }, {}, {}, getFilesByGlob)).toThrow()
+
+      expect(errors.throwErr).toHaveBeenCalledWith('CONFIG_VALIDATION_MSG_ERROR', null, null, '`CYPRESS_INTERNAL_EXPERIMENTAL_DRIVER` requires `baseUrl`. Set `baseUrl` to the URL of the app under test.')
+    })
+
+    it('does not require baseUrl for component testing', () => {
+      vi.stubEnv('CYPRESS_INTERNAL_EXPERIMENTAL_DRIVER', 'true')
+      const cfg = {
+        projectRoot: '/foo/bar/',
+        supportFile: false,
+      }
+
+      const getFilesByGlob = vi.fn().mockReturnValue(['path/to/file'])
+
+      expect(() => mergeDefaults(cfg, { testingType: 'component' }, {}, getFilesByGlob)).not.toThrow()
+    })
+
+    it('serves the runner from the dev server\'s origin in component testing', async () => {
+      vi.stubEnv('CYPRESS_INTERNAL_EXPERIMENTAL_DRIVER', 'true')
+      const cfg = {
+        projectRoot: '/foo/bar/',
+        supportFile: false,
+        port: 4455,
+        baseUrl: 'http://localhost:5173',
+      }
+
+      const getFilesByGlob = vi.fn().mockReturnValue(['path/to/file'])
+
+      const merged = await mergeDefaults(cfg, { testingType: 'component' }, {}, getFilesByGlob)
+
+      expect(merged.browserUrl).toEqual('http://localhost:5173/__/')
+    })
+  })
+
   describe('environment name check', () => {
-    it('throws an error for unknown CYPRESS_INTERNAL_ENV', async () => {
+    it('throws an error for unknown CYPRESS_INTERNAL_ENV', () => {
       vi.stubEnv('CYPRESS_INTERNAL_ENV', 'foo-bar')
-      // @ts-expect-error - invalid arg types
-      vi.mocked(errors.throwErr).mockImplementation((args1: string, arg2: string) => {
-        if (args1 === 'INVALID_CYPRESS_INTERNAL_ENV' && arg2 === 'foo-bar') {
-          return
-        }
-
-        throw new Error('should be unreachable')
-      })
-
       const cfg = {
         projectRoot: '/foo/bar/',
         supportFile: false,
@@ -224,13 +273,9 @@ describe('config/src/project/utils', () => {
 
       const getFilesByGlob = vi.fn().mockReturnValue(['path/to/file'])
 
-      try {
-        await mergeDefaults(cfg, options, {}, getFilesByGlob)
-      } catch {
-        //
-      }
+      expect(() => mergeDefaults(cfg, options, {}, getFilesByGlob)).toThrow(/unknown or unsupported \S*CYPRESS_INTERNAL_ENV\S* value: \S*foo-bar/)
 
-      expect(errors.throwErr).toHaveBeenCalledOnce
+      expect(errors.throwErr).toHaveBeenCalledExactlyOnceWith('INVALID_CYPRESS_INTERNAL_ENV', 'foo-bar')
     })
 
     it('allows production CYPRESS_INTERNAL_ENV', async () => {
@@ -246,7 +291,7 @@ describe('config/src/project/utils', () => {
 
       await mergeDefaults(cfg, options, {}, getFilesByGlob)
 
-      expect(errors.throwErr).not.toHaveBeenCalled
+      expect(errors.throwErr).not.toHaveBeenCalled()
     })
   })
 
@@ -283,6 +328,77 @@ describe('config/src/project/utils', () => {
         foo: 'bar',
         baz: 'quux',
       })
+    })
+
+    it('warns and ignores CYPRESS_env when set to a non-object string value', () => {
+      vi.stubEnv('CYPRESS_env', 'notAnObject')
+
+      const obj = { env: { existing: 'value' } }
+
+      const result = parseEnv(obj, {})
+
+      expect(errors.warning).toHaveBeenCalledWith('INVALID_CYPRESS_ENV_OVERRIDE', 'env', 'notAnObject')
+      expect(result).toEqual({ existing: 'value' })
+    })
+
+    it('does not spread invalid CYPRESS_env into indexed env keys', () => {
+      vi.stubEnv('CYPRESS_env', 'bad')
+
+      const result = parseEnv({ env: { existing: 'value' } }, {})
+
+      expect(result).toEqual({ existing: 'value' })
+      expect(result).not.toHaveProperty('0')
+    })
+
+    it('warns and ignores CYPRESS_env when set to a numeric string', () => {
+      vi.stubEnv('CYPRESS_env', '42')
+
+      const obj = { env: {} }
+
+      const result = parseEnv(obj, {})
+
+      expect(errors.warning).toHaveBeenCalledWith('INVALID_CYPRESS_ENV_OVERRIDE', 'env', 42)
+      expect(result).toEqual({})
+    })
+
+    it('warns and ignores CYPRESS_env when set to a JSON array', () => {
+      vi.stubEnv('CYPRESS_env', '[]')
+
+      const result = parseEnv({ env: { existing: 'value' } }, {})
+
+      expect(errors.warning).toHaveBeenCalledWith('INVALID_CYPRESS_ENV_OVERRIDE', 'env', [])
+      expect(result).toEqual({ existing: 'value' })
+    })
+
+    it('warns and ignores CYPRESS_ENV regardless of casing', () => {
+      vi.stubEnv('CYPRESS_ENV', 'notAnObject')
+
+      const result = parseEnv({ env: { existing: 'value' } }, {})
+
+      expect(errors.warning).toHaveBeenCalledWith('INVALID_CYPRESS_ENV_OVERRIDE', 'env', 'notAnObject')
+      expect(result).toEqual({ existing: 'value' })
+    })
+
+    it('applies CYPRESS_env when set to a valid JSON object', () => {
+      vi.stubEnv('CYPRESS_env', '{"foo":"bar"}')
+
+      const obj = { env: {} }
+
+      parseEnv(obj, {})
+
+      expect(errors.warning).not.toHaveBeenCalledWith('INVALID_CYPRESS_ENV_OVERRIDE', 'env', expect.anything())
+      expect(obj.env).toEqual({ foo: 'bar' })
+    })
+
+    it('warns and ignores CYPRESS_expose when set to a non-object string value', () => {
+      vi.stubEnv('CYPRESS_expose', 'notAnObject')
+
+      const obj = { expose: { existing: 'value' } }
+
+      parseEnv(obj, {})
+
+      expect(errors.warning).toHaveBeenCalledWith('INVALID_CYPRESS_ENV_OVERRIDE', 'expose', 'notAnObject')
+      expect(obj.expose).toEqual({ existing: 'value' })
     })
   })
 
@@ -455,13 +571,13 @@ describe('config/src/project/utils', () => {
 
     for (const folder of ['fileServerFolder', 'fixturesFolder']) {
       it(`converts relative ${folder} to absolute path`, () => {
-        const obj = {
+        const obj: Record<string, string> = {
           projectRoot: '/_test-output/path/to/project',
         }
 
         obj[folder] = 'foo/bar'
 
-        const expected = {
+        const expected: Record<string, string> = {
           projectRoot: '/_test-output/path/to/project',
         }
 
@@ -635,6 +751,8 @@ describe('config/src/project/utils', () => {
       try {
         await setSupportFileAndFolder(obj, getFilesByGlob)
       } catch (err) {
+        if (!(err instanceof Error)) throw err
+
         expect(stripAnsi(err.message)).toContain('Your project does not contain a default supportFile')
 
         return
@@ -651,11 +769,12 @@ describe('config/src/project/utils', () => {
       const e: Error & { code?: string } = new Error('Cannot resolve TS file by default')
 
       e.code = 'MODULE_NOT_FOUND'
-      // @ts-expect-error - invalid arg types
-      vi.mocked(resolveModule).mockImplementation((args) => {
-        if (args === supportFilename) {
+      vi.mocked(resolveModule).mockImplementation((name) => {
+        if (name === supportFilename) {
           throw e
         }
+
+        throw new Error(`Unexpected resolveModule call: ${name}`)
       })
 
       const obj = setAbsolutePaths({
@@ -684,11 +803,12 @@ describe('config/src/project/utils', () => {
       const e: Error & { code?: string } = new Error('Cannot resolve TS file by default')
 
       e.code = 'MODULE_NOT_FOUND'
-      // @ts-expect-error - invalid arg types
-      vi.mocked(resolveModule).mockImplementation((args) => {
-        if (args === supportFilename) {
+      vi.mocked(resolveModule).mockImplementation((name) => {
+        if (name === supportFilename) {
           throw e
         }
+
+        throw new Error(`Unexpected resolveModule call: ${name}`)
       })
 
       const obj = setAbsolutePaths({
@@ -817,6 +937,25 @@ describe('config/src/project/utils', () => {
       await defaults('slowTestThreshold', 250, {}, { testingType: 'component' })
     })
 
+    // https://github.com/cypress-io/cypress/issues/33198
+    // A `CYPRESS_BROWSERS=chrome` env var coerces `browsers` to a string, which used to
+    // slip past validation and crash later when the browser list was mapped over.
+    it('throws a clear validation error when browsers is coerced to a non-array via env', async function () {
+      vi.stubEnv('CYPRESS_BROWSERS', 'chrome')
+
+      const cfg = {
+        projectRoot: '/foo/bar/',
+        supportFile: false,
+      }
+
+      try {
+        await mergeDefaults(cfg, { testingType: 'e2e' }, {}, getFilesByGlob)
+        throw new Error('Expected error to be thrown')
+      } catch (err: any) {
+        expect(errors.throwErr).toHaveBeenCalledWith('CONFIG_BROWSERS_INVALID', 'chrome')
+      }
+    })
+
     it('port=null', async function () {
       await defaults('port', null)
     })
@@ -907,10 +1046,6 @@ describe('config/src/project/utils', () => {
 
     it('responseTimeout=30000', async function () {
       await defaults('responseTimeout', 30000)
-    })
-
-    it('execTimeout=60000', async function () {
-      await defaults('execTimeout', 60000)
     })
 
     it('waitForAnimations=true', async function () {
@@ -1030,9 +1165,17 @@ describe('config/src/project/utils', () => {
     })
 
     it('resets numTestsKeptInMemory to 0 when runMode', async function () {
-      const cfg = await defaults('numTestsKeptInMemory', 0, { projectRoot: '/foo/bar/', supportFile: false }, { isTextTerminal: true })
+      const cfg = await defaults('numTestsKeptInMemory', 0, { projectRoot: '/foo/bar/', supportFile: false, numTestsKeptInMemory: 50 }, { isTextTerminal: true })
 
       expect(cfg.numTestsKeptInMemory).toEqual(0)
+    })
+
+    it('honors numTestsKeptInMemory in runMode when CYPRESS_INTERNAL_HONOR_NUM_TESTS_KEPT_IN_MEMORY=true', async function () {
+      vi.stubEnv('CYPRESS_INTERNAL_HONOR_NUM_TESTS_KEPT_IN_MEMORY', 'true')
+
+      const cfg = await defaults('numTestsKeptInMemory', 50, { projectRoot: '/foo/bar/', supportFile: false, numTestsKeptInMemory: 50 }, { isTextTerminal: true })
+
+      expect(cfg.numTestsKeptInMemory).toEqual(50)
     })
 
     it('resets watchForFileChanges to false when runMode', async function () {
@@ -1051,6 +1194,30 @@ describe('config/src/project/utils', () => {
       const cfg = await defaults('isTextTerminal', true, { projectRoot: '/foo/bar/', supportFile: false }, { isTextTerminal: true })
 
       expect(cfg.isTextTerminal).toBe(true)
+    })
+
+    // https://github.com/cypress-io/cypress/issues/20789
+    it('isInteractive=true in open mode', async function () {
+      const cfg = await defaults('isInteractive', true, { projectRoot: '/foo/bar/', supportFile: false })
+
+      expect(cfg.isInteractive).toBe(true)
+    })
+
+    // https://github.com/cypress-io/cypress/issues/20789
+    it('isInteractive=false in run mode (isTextTerminal=true)', async function () {
+      const cfg = await defaults('isInteractive', false, { projectRoot: '/foo/bar/', supportFile: false }, { isTextTerminal: true })
+
+      expect(cfg.isInteractive).toBe(false)
+    })
+
+    // https://github.com/cypress-io/cypress/issues/20789
+    // since isInteractive is derived from the isTextTerminal mode option, its
+    // resolved value should still report `from: 'default'` in run mode rather
+    // than be mistaken for a user-provided config value.
+    it('resolves isInteractive=false from default in run mode', async function () {
+      const cfg = await defaults('isInteractive', false, { projectRoot: '/foo/bar/', supportFile: false }, { isTextTerminal: true })
+
+      expect(cfg.resolved.isInteractive).toEqual({ value: false, from: 'default' })
     })
 
     it('can override socketId in options', async function () {
@@ -1182,31 +1349,28 @@ describe('config/src/project/utils', () => {
           clientCertificates: { value: [], from: 'default' },
           defaultBrowser: { value: null, from: 'default' },
           defaultCommandTimeout: { value: 4000, from: 'default' },
-          allowCypressEnv: { value: true, from: 'default' },
           downloadsFolder: { value: 'cypress/downloads', from: 'default' },
           env: {},
           excludeSpecPattern: { value: '*.hot-update.js', from: 'default' },
-          execTimeout: { value: 60000, from: 'default' },
           experimentalModifyObstructiveThirdPartyCode: { value: false, from: 'default' },
           experimentalCspAllowList: { value: false, from: 'default' },
-          experimentalFastVisibility: { value: false, from: 'default' },
+          visibilityStrategy: { value: 'modern', from: 'default' },
           experimentalInteractiveRunEvents: { value: false, from: 'default' },
-          experimentalMemoryManagement: { value: false, from: 'default' },
           experimentalOriginDependencies: { value: false, from: 'default' },
-          experimentalPromptCommand: { value: false, from: 'default' },
           experimentalRunAllSpecs: { value: false, from: 'default' },
           experimentalSingleTabRunMode: { value: false, from: 'default' },
-          experimentalSourceRewriting: { value: false, from: 'default' },
           experimentalWebKitSupport: { value: false, from: 'default' },
           expose: {},
           fileServerFolder: { value: '', from: 'default' },
           fixturesFolder: { value: 'cypress/fixtures', from: 'default' },
+          forceHttp1: { value: false, from: 'default' },
           hosts: { value: null, from: 'default' },
           includeShadowDom: { value: false, from: 'default' },
           injectDocumentDomain: { value: false, from: 'default' },
           justInTimeCompile: { value: true, from: 'default' },
           isInteractive: { value: true, from: 'default' },
-          keystrokeDelay: { value: 0, from: 'default' },
+          keystrokeDelay: { value: null, from: 'default' },
+          manageBrowserMemory: { value: true, from: 'default' },
           modifyObstructiveCode: { value: true, from: 'default' },
           numTestsKeptInMemory: { value: 50, from: 'default' },
           pageLoadTimeout: { value: 60000, from: 'default' },
@@ -1214,6 +1378,7 @@ describe('config/src/project/utils', () => {
           port: { value: 1234, from: 'cli' },
           projectId: { value: null, from: 'default' },
           redirectionLimit: { value: 20, from: 'default' },
+          removeSRIAttributes: { value: false, from: 'default' },
           reporter: { value: 'json', from: 'cli' },
           resolvedNodePath: { value: null, from: 'default' },
           resolvedNodeVersion: { value: null, from: 'default' },
@@ -1230,6 +1395,7 @@ describe('config/src/project/utils', () => {
           taskTimeout: { value: 60000, from: 'default' },
           testIsolation: { value: true, from: 'default' },
           trashAssetsBeforeRuns: { value: true, from: 'default' },
+          trustedCertificates: { value: [], from: 'default' },
           userAgent: { value: null, from: 'default' },
           video: { value: false, from: 'default' },
           videoCompression: { value: false, from: 'default' },
@@ -1286,7 +1452,6 @@ describe('config/src/project/utils', () => {
           clientCertificates: { value: [], from: 'default' },
           defaultBrowser: { value: null, from: 'default' },
           defaultCommandTimeout: { value: 4000, from: 'default' },
-          allowCypressEnv: { value: true, from: 'default' },
           downloadsFolder: { value: 'cypress/downloads', from: 'default' },
           env: {
             foo: {
@@ -1311,17 +1476,13 @@ describe('config/src/project/utils', () => {
             },
           },
           excludeSpecPattern: { value: '*.hot-update.js', from: 'default' },
-          execTimeout: { value: 60000, from: 'default' },
           experimentalModifyObstructiveThirdPartyCode: { value: false, from: 'default' },
           experimentalCspAllowList: { value: false, from: 'default' },
-          experimentalFastVisibility: { value: false, from: 'default' },
+          visibilityStrategy: { value: 'modern', from: 'default' },
           experimentalInteractiveRunEvents: { value: false, from: 'default' },
-          experimentalMemoryManagement: { value: false, from: 'default' },
           experimentalOriginDependencies: { value: false, from: 'default' },
-          experimentalPromptCommand: { value: false, from: 'default' },
           experimentalRunAllSpecs: { value: false, from: 'default' },
           experimentalSingleTabRunMode: { value: false, from: 'default' },
-          experimentalSourceRewriting: { value: false, from: 'default' },
           experimentalWebKitSupport: { value: false, from: 'default' },
           expose: {
             baz: {
@@ -1335,12 +1496,14 @@ describe('config/src/project/utils', () => {
           },
           fileServerFolder: { value: '', from: 'default' },
           fixturesFolder: { value: 'cypress/fixtures', from: 'default' },
+          forceHttp1: { value: false, from: 'default' },
           hosts: { value: null, from: 'default' },
           includeShadowDom: { value: false, from: 'default' },
           injectDocumentDomain: { value: false, from: 'default' },
           justInTimeCompile: { value: true, from: 'default' },
           isInteractive: { value: true, from: 'default' },
-          keystrokeDelay: { value: 0, from: 'default' },
+          keystrokeDelay: { value: null, from: 'default' },
+          manageBrowserMemory: { value: true, from: 'default' },
           modifyObstructiveCode: { value: true, from: 'default' },
           numTestsKeptInMemory: { value: 50, from: 'default' },
           pageLoadTimeout: { value: 60000, from: 'default' },
@@ -1348,6 +1511,7 @@ describe('config/src/project/utils', () => {
           port: { value: 2020, from: 'config' },
           projectId: { value: 'projectId123', from: 'env' },
           redirectionLimit: { value: 20, from: 'default' },
+          removeSRIAttributes: { value: false, from: 'default' },
           reporter: { value: 'spec', from: 'default' },
           resolvedNodePath: { value: null, from: 'default' },
           resolvedNodeVersion: { value: null, from: 'default' },
@@ -1364,6 +1528,7 @@ describe('config/src/project/utils', () => {
           taskTimeout: { value: 60000, from: 'default' },
           testIsolation: { value: true, from: 'default' },
           trashAssetsBeforeRuns: { value: true, from: 'default' },
+          trustedCertificates: { value: [], from: 'default' },
           userAgent: { value: null, from: 'default' },
           video: { value: false, from: 'default' },
           videoCompression: { value: false, from: 'default' },

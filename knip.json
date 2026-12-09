@@ -1,16 +1,14 @@
 {
-  "$schema": "https://unpkg.com/knip@5/schema.json",
+  "$schema": "https://unpkg.com/knip@6/schema.json",
   "workspaces": {
     ".": {
       "entry": [
         "gulpfile.js",
         "scripts/after-pack-hook.js",
-        "scripts/after-sign-hook.js",
+        "scripts/after-sign-hook.ts",
         "scripts/gulp/tasks/gulpGraphql.ts",
-        "scripts/add-install-comment.js",
-        "scripts/semantic-commits/get-binary-release-data.js",
-        "scripts/binary/binary-entry-point-source.js",
-        "scripts/binary/binary-byte-node-entry-point-source.js"
+        "scripts/add-install-comment.mts",
+        "scripts/semantic-commits/get-binary-release-data.js"
       ],
       "ignoreDependencies": [
         "@electron/fuses",
@@ -29,20 +27,19 @@
         "@octokit/auth-app",
         "@octokit/core",
         "@percy/cli",
-        "bytenode",
         "chai-as-promised",
-        "detect-port",
         "mobx",
         "mocha-banner",
         "mocha-junit-reporter",
         "mocha-multi-reporters",
         "mock-fs",
+        "node-gyp",
         "playwright-webkit",
         "proxyquire",
         "react-dom",
         "semantic-release-monorepo",
         "shelljs",
-        "snap-shot-it",
+        "sinon-chai",
         "tar",
         "term-to-html",
         "through",
@@ -56,6 +53,8 @@
         "lib/bin/cypress.ts",
         "lib/index.ts",
         "lib/cli.ts",
+        "lib/exec/xvfb.ts",
+        "lib/exec/spawn.ts",
         "scripts/**/*.{ts,js}",
         "types/tests/**/*.ts"
       ],
@@ -67,6 +66,11 @@
       "ignoreDependencies": [
         "buffer",
         "process"
+      ]
+    },
+    "packages/agent-info": {
+      "project": [
+        "lib/**/*.{ts,tsx,js,jsx}"
       ]
     },
     "packages/app": {
@@ -84,6 +88,9 @@
         "src/**/*.{ts,tsx,js,jsx,vue}",
         "cypress/**/*.{ts,tsx,js,jsx}",
         "*.{ts,tsx,js,jsx,mjs}"
+      ],
+      "ignoreDependencies": [
+        "@graphql-typed-document-node/core"
       ]
     },
     "packages/frontend-shared": {
@@ -105,15 +112,21 @@
       ]
     },
     "packages/server": {
+      "vitest": {
+        "config": [
+          "vitest.config.ts",
+          "vitest.integration.config.ts",
+          "vitest.performance.config.ts"
+        ]
+      },
       "entry": [
         "start-cypress.js",
         "lib/cypress.ts",
         "lib/modes/**/*.ts",
         "lib/browsers/**/*.ts",
         "lib/capture.ts",
-        "lib/runner-ct.ts",
         "lib/cloud/artifacts/upload_artifacts.ts",
-        "lib/plugins/child/default_plugins_file.js",
+        "lib/network-runtime.ts",
         "lib/privileged-commands/privileged-channel.js",
         "lib/util/**/*.{ts,js}",
         "test/**/*.{ts,js}"
@@ -133,7 +146,8 @@
         "babel-loader",
         "playwright-core",
         "playwright-webkit",
-        "tsx"
+        "tsx",
+        "zod"
       ]
     },
     "packages/launchpad": {
@@ -149,12 +163,18 @@
         "src/**/*.{ts,tsx,js,jsx,vue}",
         "cypress/**/*.{ts,tsx,js,jsx}",
         "*.{ts,tsx,js,jsx,mjs}"
+      ],
+      "ignoreDependencies": [
+        "@graphql-typed-document-node/core",
+        "react",
+        "react-dom"
       ]
     },
     "packages/example": {
       "entry": [
         "gulpfile.js",
-        "lib/example.d.ts"
+        "lib/example.ts",
+        "bin/convert.ts"
       ],
       "project": [
         "lib/**/*.{ts,tsx,js,jsx}",
@@ -179,9 +199,6 @@
     "packages/ts": {
       "project": [
         "*.{ts,tsx,js,jsx}"
-      ],
-      "ignoreDependencies": [
-        "typescript-cached-transpile"
       ]
     },
     "packages/extension": {
@@ -197,20 +214,15 @@
     },
     "packages/web-config": {
       "entry": [
-        "webpack.config.base.ts",
-        "node-register.js"
+        "webpack.config.base.ts"
       ],
       "project": [
         "**/*.{ts,tsx,js,jsx}",
         "*.{ts,tsx,js,jsx}"
       ],
       "ignoreDependencies": [
-        "@babel/helper-define-map",
-        "@babel/plugin-transform-object-rest-spread",
         "@svgr/webpack",
         "assert",
-        "browser-resolve",
-        "webpack-cli",
         "buffer",
         "process",
         "url"
@@ -226,7 +238,6 @@
         "*.{ts,tsx,js,jsx}"
       ],
       "ignoreDependencies": [
-        "@fortawesome/fontawesome-free",
         "@fontsource/open-sans",
         "@reach/dialog",
         "cypress-multi-reporters",
@@ -247,8 +258,8 @@
       "entry": [
         "src/main.ts",
         "src/cypress/commands.ts",
-        "cypress/plugins/server.js",
-        "cypress/plugins/index.js",
+        "cypress/plugins/server.ts",
+        "cypress/plugins/index.ts",
         "cypress.config.ts",
         "cypress/**/*.{ts,tsx,js,jsx}"
       ],
@@ -264,6 +275,9 @@
       ]
     },
     "packages/runner": {
+      "entry": [
+        "src/native-url.ts"
+      ],
       "project": [
         "src/**/*.{ts,tsx,js,jsx}",
         "*.{ts,tsx,js,jsx}"
@@ -277,6 +291,14 @@
         "src/**/*.{ts,tsx,js,jsx}"
       ]
     },
+    "packages/cypress-sessions": {
+      "entry": [
+        "lib/generated/**/*.ts"
+      ],
+      "project": [
+        "lib/**/*.{ts,tsx,js,jsx}"
+      ]
+    },
     "packages/net-stubbing": {
       "entry": [
         "lib/server/index.ts"
@@ -287,6 +309,7 @@
     },
     "packages/proxy": {
       "entry": [
+        "lib/index.ts",
         "lib/http/util/rewriter.ts",
         "test/**/*.{ts,tsx,js,jsx}"
       ],
@@ -297,10 +320,20 @@
       ]
     },
     "packages/data-context": {
+      "entry": [
+        "scripts/**/*.{ts,js}",
+        "test/**/*.{ts,tsx,js,jsx}"
+      ],
       "project": [
         "src/**/*.{ts,tsx,js,jsx}",
         "graphql/**/*.{ts,tsx,js,jsx}",
+        "scripts/**/*.{ts,js}",
+        "test/**/*.{ts,tsx,js,jsx}",
         "*.{ts,tsx,js,jsx}"
+      ],
+      "ignoreDependencies": [
+        "@graphql-codegen/documents",
+        "@graphql-codegen/<<"
       ]
     },
     "packages/launcher": {
@@ -335,14 +368,6 @@
         "test/**/*.{ts,tsx,js,jsx}"
       ]
     },
-    "packages/v8-snapshot-require": {
-      "entry": [
-        "src/constants.ts"
-      ],
-      "project": [
-        "src/**/*.{ts,tsx,js,jsx}"
-      ]
-    },
     "packages/scaffold-config": {
       "project": [
         "src/**/*.{ts,tsx,js,jsx}"
@@ -357,6 +382,7 @@
         "src/**/*.{ts,tsx,js,jsx}"
       ],
       "ignoreDependencies": [
+        "@electron/get",
         "@electron/packager"
       ]
     },
@@ -372,15 +398,6 @@
         "engine.io",
         "engine.io-client",
         "flatted"
-      ]
-    },
-    "packages/packherd-require": {
-      "entry": [
-        "src/sourcemap-support.ts",
-        "src/transpile-ts.ts"
-      ],
-      "project": [
-        "src/**/*.{ts,tsx,js,jsx}"
       ]
     },
     "packages/stderr-filtering": {
@@ -403,7 +420,20 @@
         "src/**/*.{ts,tsx,js,jsx}"
       ]
     },
+    "packages/vitest-setup": {
+      "project": [
+        "src/**/*.{ts,tsx,js,jsx}"
+      ]
+    },
     "packages/network-tools": {
+      "entry": [
+        "lib/index.ts"
+      ],
+      "project": [
+        "lib/**/*.{ts,tsx,js,jsx}"
+      ]
+    },
+    "packages/network-interception": {
       "entry": [
         "lib/index.ts"
       ],
@@ -419,28 +449,11 @@
         "lib/**/*.{ts,tsx,js,jsx}"
       ]
     },
-    "packages/rewriter": {
-      "entry": [
-        "lib/threads/worker.ts"
-      ],
-      "project": [
-        "lib/**/*.{ts,tsx,js,jsx}",
-        "*.{ts,tsx,js,jsx}"
-      ]
-    },
     "packages/*": {
       "project": [
         "src/**/*.{ts,tsx,js,jsx}",
         "lib/**/*.{ts,tsx,js,jsx}",
         "*.{ts,tsx,js,jsx}"
-      ]
-    },
-    "npm/eslint-plugin-dev": {
-      "entry": [
-        "lib/custom-rules/**/*.js"
-      ],
-      "project": [
-        "lib/**/*.{ts,tsx,js,jsx}"
       ]
     },
     "npm/webpack-dev-server": {
@@ -478,7 +491,7 @@
     "npm/webpack-batteries-included-preprocessor": {
       "entry": [
         "index.ts",
-        "test/**/*.{ts,tsx,js,jsx,coffee,mjs,mts}"
+        "test/**/*.{ts,tsx,js,jsx,mjs,mts}"
       ],
       "project": [
         "**/*.{ts,tsx,js,jsx}",
@@ -511,7 +524,8 @@
     },
     "npm/vite-dev-server": {
       "entry": [
-        "cypress/e2e/**/*.{ts,tsx,js,jsx}"
+        "cypress/e2e/**/*.{ts,tsx,js,jsx}",
+        "cypress/support/e2e.ts"
       ],
       "project": [
         "src/**/*.{ts,tsx,js,jsx}",
@@ -524,6 +538,9 @@
       ]
     },
     "npm/puppeteer": {
+      "entry": [
+        "src/support/index.ts"
+      ],
       "project": [
         "src/**/*.{ts,tsx,js,jsx}"
       ],
@@ -538,6 +555,7 @@
     },
     "npm/react": {
       "entry": [
+        "cypress/support/**/*.{js,jsx,ts,tsx}",
         "cypress/component/**/*.{jsx,tsx,cy.jsx,cy.tsx}"
       ],
       "project": [
@@ -603,40 +621,6 @@
         "*.{ts,tsx,js,jsx}"
       ]
     },
-    "tooling/v8-snapshot": {
-      "entry": [
-        "src/v8-snapshot.ts",
-        "src/setup/index.ts",
-        "src/generator/blueprint.ts",
-        "src/blueprint/**/*.js"
-      ],
-      "project": [
-        "src/**/*.{ts,tsx,js,jsx}"
-      ],
-      "ignoreDependencies": [
-        "cpr",
-        "stealthy-require",
-        "tslib"
-      ]
-    },
-    "tooling/electron-mksnapshot": {
-      "project": [
-        "src/**/*.{ts,tsx,js,jsx}"
-      ]
-    },
-    "tooling/packherd": {
-      "project": [
-        "src/**/*.{ts,tsx,js,jsx}"
-      ]
-    },
-    "tooling/*": {
-      "project": [
-        "src/**/*.{ts,tsx,js,jsx}",
-        "lib/**/*.{ts,tsx,js,jsx}",
-        "scripts/**/*.{ts,js}",
-        "*.{ts,tsx,js,jsx}"
-      ]
-    },
     "system-tests": {
       "entry": [
         "test/**/*.{ts,js}",
@@ -653,6 +637,7 @@
         "@babel/core",
         "@babel/preset-env",
         "babel-loader",
+        "mocha",
         "mochawesome-7.1.4",
         "semver",
         "systeminformation",
@@ -691,23 +676,19 @@
     "packages/frontend-shared/src/utils/isRunMode.ts",
     "packages/frontend-shared/src/utils/isWindows.ts",
     "packages/frontend-shared/src/utils/time.ts",
-    "packages/example/bin/convert.js",
     "packages/extension/app/v3/content.ts",
     "packages/extension/app/v3/service-worker.ts",
-    "npm/eslint-plugin-dev/lib/scripts/lint-pre-push.js",
-    "npm/eslint-plugin-dev/lib/scripts/lint-staged.js",
     "**/*.gen.ts",
     "**/*.gen.js",
     "**/project-fixtures/**",
     "**/projects/**",
+    "packages/data-context/test/unit/codegen/files/**",
     "system-tests/lib/validations/**"
   ],
   "ignoreDependencies": [
     "@types/*",
     "eslint-*",
     "prettier",
-    "mocha",
-    "chai",
     "sinon",
     "cypress",
     "@cypress/*",
@@ -720,26 +701,35 @@
     "@vue/compiler-dom",
     "@vue/compiler-sfc",
     "edgedriver",
-    "react-15.6.1",
     "react-16.0.0",
-    "react-dom-15.6.1",
+    "react-19.1.1",
     "react-dom-16.0.0",
+    "react-dom-19.1.1",
+    "scheduler-0.26.0",
     "text-mask-addons",
     "vanilla-text-mask",
     "zone.js"
   ],
   "ignoreBinaries": [
+    "arch",
+    "awk",
     "circleci",
     "cypress",
+    "ditto",
+    "iconutil",
+    "lipo",
+    "openssl",
+    "pgrep",
     "rm",
     "tar",
+    "tput",
     "tslint",
-    "wc"
+    "wc",
+    "Xvfb"
   ],
   "rules": {
     "binaries": "error",
     "catalog": "error",
-    "classMembers": "error",
     "dependencies": "error",
     "duplicates": "error",
     "enumMembers": "error",
@@ -752,6 +742,29 @@
     "unresolved": "off"
   },
   "ignoreIssues": {
+    "cli/lib/cypress-sessions/index.ts": [
+      "types"
+    ],
+    "cli/lib/cypress-sessions/record.ts": [
+      "types"
+    ],
+    "cli/lib/tap/contract.ts": [
+      "exports",
+      "types"
+    ],
+    "cli/lib/tap/tap-connection.ts": [
+      "exports",
+      "types"
+    ],
+    "cli/lib/tap/types.ts": [
+      "types"
+    ],
+    "packages/cypress-sessions/lib/contracts/command.ts": [
+      "types"
+    ],
+    "packages/server/lib/cypress-sessions.ts": [
+      "types"
+    ],
     "cli/types/cy-blob-util.d.ts": [
       "exports"
     ],
@@ -770,21 +783,30 @@
     "packages/server/lib/cloud/protocol.ts": [
       "exports"
     ],
-    "packages/server/lib/plugins/child/cross_origin.js": [
-      "exports"
-    ],
-    "packages/server/lib/plugins/child/dev-server.js": [
-      "exports"
-    ],
     "packages/server/lib/video_capture.ts": [
+      "exports"
+    ],
+    "packages/server/lib/plugins/index.ts": [
+      "exports"
+    ],
+    "packages/server/lib/saved_state.ts": [
       "exports"
     ],
     "packages/data-context/graphql/index.ts": [
       "exports",
       "types"
     ],
-    "packages/net-stubbing/lib/external-types.ts": [
+    "packages/network-interception/lib/types/external-types.ts": [
       "exports",
+      "types"
+    ],
+    "packages/network-interception/lib/ports/driven-ports.ts": [
+      "types"
+    ],
+    "packages/network-interception/lib/ports/driving-ports.ts": [
+      "types"
+    ],
+    "packages/network-interception/lib/exchange/network-exchange.ts": [
       "types"
     ],
     "npm/react/cypress/component/advanced/lazy-loaded-suspense/Dog.tsx": [
@@ -796,6 +818,21 @@
     ],
     "packages/app/src/prompt/prompt-app-types.ts": [
       "types"
+    ],
+    "packages/app/src/tap/commands/pin.ts": [
+      "types"
+    ],
+    "packages/app/src/tap/commands/run-state.ts": [
+      "types"
+    ],
+    "packages/app/src/tap/commands/test-state.ts": [
+      "types"
+    ],
+    "packages/app/src/tap/contract.ts": [
+      "types"
+    ],
+    "packages/app/src/tap/commands/definition.ts": [
+      "exports"
     ],
     "packages/app/src/studio/studio-app-types.ts": [
       "types"
@@ -821,9 +858,6 @@
     "packages/telemetry/src/node.ts": [
       "exports"
     ],
-    "packages/proxy/lib/http/util/ast-rewriter.ts": [
-      "exports"
-    ],
     "packages/errors/src/errTemplate.ts": [
       "exports"
     ],
@@ -840,6 +874,9 @@
       "exports"
     ],
     "packages/driver/src/cypress/server.ts": [
+      "exports"
+    ],
+    "packages/driver/src/cy/commands/actions/check.ts": [
       "exports"
     ],
     "packages/driver/src/cy/commands/actions/click.ts": [
@@ -869,7 +906,13 @@
     "packages/driver/src/cy/commands/actions/trigger.ts": [
       "exports"
     ],
+    "packages/driver/src/cy/commands/actions/type.ts": [
+      "exports"
+    ],
     "packages/driver/src/cy/commands/querying/focused.ts": [
+      "exports"
+    ],
+    "packages/driver/src/cy/commands/querying/get_by_role.ts": [
       "exports"
     ],
     "packages/driver/src/cy/commands/querying/querying.ts": [
@@ -881,7 +924,7 @@
     "packages/driver/src/cy/commands/querying/within.ts": [
       "exports"
     ],
-    "npm/react/cypress/component/basic/use-render/my-component.jsx": [
+    "npm/react/cypress/component/basic/use-render/my-component.tsx": [
       "exports"
     ],
     "packages/driver/src/cypress/command.ts": [

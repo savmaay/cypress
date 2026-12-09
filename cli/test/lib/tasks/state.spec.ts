@@ -13,11 +13,11 @@ vi.mock('path', async (importActual) => {
   const actual = await importActual()
 
   return {
-    // @ts-expect-error
+    // @ts-expect-error - importActual returns unknown, which cannot be spread
     ...actual,
     cwd: vi.fn(),
     default: {
-      // @ts-expect-error
+      // @ts-expect-error - importActual returns unknown, so .default is untyped
       ...actual.default,
       resolve: vi.fn(),
     },
@@ -28,11 +28,11 @@ vi.mock('process', async (importActual) => {
   const actual = await importActual()
 
   return {
-    // @ts-expect-error
+    // @ts-expect-error - importActual returns unknown, which cannot be spread
     ...actual,
     cwd: vi.fn(),
     default: {
-      // @ts-expect-error
+      // @ts-expect-error - importActual returns unknown, so .default is untyped
       ...actual.default,
       cwd: vi.fn(),
     },
@@ -44,7 +44,7 @@ vi.mock('os', async (importActual) => {
 
   return {
     default: {
-      // @ts-expect-error
+      // @ts-expect-error - importActual returns unknown, so .default is untyped
       ...actual.default,
       platform: vi.fn(),
     },
@@ -56,7 +56,7 @@ vi.mock('fs-extra', async (importActual) => {
 
   return {
     default: {
-      // @ts-expect-error
+      // @ts-expect-error - importActual returns unknown, so .default is untyped
       ...actual.default,
       pathExists: vi.fn(),
       readJson: vi.fn(),
@@ -71,9 +71,10 @@ vi.mock('../../../lib/util', async (importActual) => {
 
   return {
     default: {
-      // @ts-expect-error
+      // @ts-expect-error - importActual returns unknown, so .default is untyped
       ...actual.default,
       pkgVersion: vi.fn(),
+      pkgBuildInfo: vi.fn(),
       getCacheDir: vi.fn(),
     },
   }
@@ -100,6 +101,13 @@ describe('lib/tasks/state', function () {
 
     vi.mocked(util.getCacheDir).mockReturnValue(cacheDir)
     vi.mocked(util.pkgVersion).mockReturnValue('1.2.3')
+    vi.mocked(util.pkgBuildInfo).mockReturnValue({
+      stable: true,
+      commitBranch: 'main',
+      commitSha: 'abcdef123456',
+      commitDate: '1970-01-01T05:00:00.000Z',
+    })
+
     vi.mocked(os.platform).mockReturnValue('darwin')
 
     // @ts-expect-error - default import
@@ -113,7 +121,7 @@ describe('lib/tasks/state', function () {
     const actualPath = (await vi.importActual<typeof import('path')>('path')).default
 
     vi.mocked(path.resolve).mockImplementation((...args) => {
-      return actualPath.resolve.apply(actualPath, args)
+      return actualPath.resolve(...args)
     })
   })
 
@@ -224,7 +232,7 @@ describe('lib/tasks/state', function () {
         const actual = await importActual()
 
         return {
-          // @ts-expect-error
+          // @ts-expect-error - importActual returns unknown, so .default is untyped
           default: actual.default.win32,
         }
       })
@@ -377,6 +385,27 @@ describe('lib/tasks/state', function () {
       expect(ret).toEqual(path.resolve('/cache/folder/Cypress'))
     })
 
+    it('strips surrounding double quotes from CYPRESS_CACHE_FOLDER (Windows CMD)', () => {
+      vi.stubEnv('CYPRESS_CACHE_FOLDER', '"/path/to/dir"')
+      const ret = state.getCacheDir()
+
+      expect(ret).toEqual('/path/to/dir')
+    })
+
+    it('trims surrounding whitespace on CYPRESS_CACHE_FOLDER', () => {
+      vi.stubEnv('CYPRESS_CACHE_FOLDER', '   /path/to/dir   ')
+      const ret = state.getCacheDir()
+
+      expect(ret).toEqual('/path/to/dir')
+    })
+
+    it('treats whitespace-only CYPRESS_CACHE_FOLDER as unset and falls back to cachedir()', () => {
+      vi.stubEnv('CYPRESS_CACHE_FOLDER', '   ')
+      const ret = state.getCacheDir()
+
+      expect(ret).toEqual(cacheDir)
+    })
+
     it('resolves ~ with user home folder', () => {
       const homeDir = os.homedir()
 
@@ -393,6 +422,7 @@ describe('lib/tasks/state', function () {
 
   describe('.parseRealPlatformBinaryFolderAsync', function () {
     beforeEach(function () {
+      // @ts-expect-error - mock args
       vi.mocked(fs.realpath).mockImplementation((path: string) => Promise.resolve(path))
     })
 

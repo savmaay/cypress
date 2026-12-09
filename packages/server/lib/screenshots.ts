@@ -1,14 +1,17 @@
 import _ from 'lodash'
 import Debug from 'debug'
 import mime from 'mime'
-import Promise from 'bluebird'
 import dataUriToBuffer from 'data-uri-to-buffer'
-import Jimp from 'jimp'
+import type { Jimp, intToRGBA as jimpIntToRGBA } from 'jimp'
 import sizeOf from 'image-size'
 import colorString from 'color-string'
 import * as plugins from './plugins'
+import { mergeScreenshotDetails } from './plugins/merge_plugin_results'
 import { fs, getPath } from './util/fs'
 import type { Data, ScreenshotsFolder } from './util/fs'
+
+// Required at runtime rather than bundled into the start bundle
+const getJimp = (): { Jimp: typeof Jimp, intToRGBA: typeof jimpIntToRGBA } => require(require.resolve('jimp', { paths: [__dirname] }))
 
 let debug = Debug('cypress:server:screenshot')
 
@@ -39,11 +42,6 @@ interface SavedDetails {
   path?: string
 }
 
-// TODO: when we parallelize these builds we'll need
-// a semaphore to access the file system when we write
-// screenshots since its possible two screenshots with
-// the same name will be written to the file system
-
 // when debugging logs automatically prefix the
 // screenshot id to the debug logs for easier association
 debug = _.wrap(debug, (fn, str, ...args) => {
@@ -73,7 +71,7 @@ interface RGBAWithName extends RGBA {
 }
 
 const intToRGBA = function (int: number): RGBAWithName {
-  const obj: RGBAWithName = Jimp.intToRGBA(int) as RGBAWithName
+  const obj: RGBAWithName = getJimp().intToRGBA(int) as RGBAWithName
 
   if (debug.enabled) {
     obj.name = colorString.to.keyword([
@@ -136,6 +134,10 @@ const hasHelperPixels = function (image, pixelRatio) {
   )
 }
 
+// the maximum time captureAndCheck keeps capturing before resolving with the
+// most recent capture regardless of the condition fn
+const MAX_CAPTURE_AND_CHECK_DURATION_MS = 1500
+
 const captureAndCheck = function (data: Data, automate, conditionFn) {
   let attempt
   const start = new Date()
@@ -153,12 +155,18 @@ const captureAndCheck = function (data: Data, automate, conditionFn) {
     .then((dataUrl) => {
       debug('received screenshot data from automation layer', dataUrl.slice(0, 100))
 
-      return Jimp.read(dataUriToBuffer(dataUrl))
+      return getJimp().Jimp.read(dataUriToBuffer(dataUrl))
     }).then((image) => {
       debug(`read buffer to image ${image.bitmap.width} x ${image.bitmap.height}`)
 
-      if ((totalDuration > 1500) || conditionFn(data, image)) {
-        debug('resolving with image %o', { tries, totalDuration })
+      if (totalDuration > MAX_CAPTURE_AND_CHECK_DURATION_MS) {
+        debug('totalDuration %dms exceeded %dms after %d tries; resolving with the last capture without evaluating the condition fn', totalDuration, MAX_CAPTURE_AND_CHECK_DURATION_MS, tries)
+
+        return { image, takenAt }
+      }
+
+      if (conditionFn(data, image)) {
+        debug('condition fn returned true; resolving with image %o', { tries, totalDuration })
 
         return { image, takenAt }
       }
@@ -191,7 +199,7 @@ const crop = function (image, dimensions, pixelRatio = 1) {
   debug(`crop: from ${x}, ${y}`)
   debug(`        to ${width} x ${height}`)
 
-  return image.clone().crop(x, y, width, height)
+  return image.clone().crop({ x, y, w: width, h: height })
 }
 
 const pixelConditionFn = function (data: Data, image) {
@@ -276,7 +284,7 @@ const stitchScreenshots = function (pixelRatio) {
 
   const takenAts: string[] = []
   let heightMarker = 0
-  const fullImage = new Jimp(fullWidth, fullHeight)
+  const fullImage = new (getJimp().Jimp)({ width: fullWidth, height: fullHeight })
 
   _.each(multipartImages, ({ data, image, takenAt }) => {
     const croppedImage = crop(image, data.clip, pixelRatio)
@@ -296,7 +304,7 @@ const getType = function (details) {
     return details.buffer.type
   }
 
-  return details.image.getMIME()
+  return details.image.mime || 'image/png'
 }
 
 const getBuffer = function (details) {
@@ -304,10 +312,7 @@ const getBuffer = function (details) {
     return Promise.resolve(details.buffer)
   }
 
-  return Promise
-  .promisify(details.image.getBuffer)
-  // @ts-expect-error
-  .call(details.image, Jimp.AUTO)
+  return details.image.getBuffer(details.image.mime || 'image/png')
 }
 
 const getDimensions = function (details) {
@@ -328,7 +333,7 @@ const getPathToScreenshot = function (data: Data, details: Details, screenshotsF
   return getPath(data, ext, screenshotsFolder, data.overwrite)
 }
 
-export = {
+const screenshots = {
   crop,
 
   getPath,
@@ -423,7 +428,7 @@ export = {
         return fs.outputFile(pathToScreenshot, buffer)
       }).then(() => {
         // @ts-expect-error TODO: size is not assignable here
-        return fs.statAsync(pathToScreenshot).get('size')
+        return fs.statAsync(pathToScreenshot).then((stat) => stat.size)
       }).then((size) => {
         const dimensions = getDimensions(details)
 
@@ -456,12 +461,10 @@ export = {
 
     return plugins.execute('after:screenshot', details)
     .then((updates) => {
-      if (!_.isPlainObject(updates)) {
-        return details
-      }
-
-      return _.extend(details, _.pick(updates, 'size', 'dimensions', 'path'))
+      return mergeScreenshotDetails(details, updates) ?? details
     })
   },
 
 }
+
+export default screenshots

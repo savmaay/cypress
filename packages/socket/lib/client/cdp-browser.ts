@@ -1,9 +1,12 @@
 /// <reference lib="dom" />
 import { v4 as uuidv4 } from 'uuid'
 import { decode, encode } from '../utils'
-import Emitter from 'component-emitter'
+import type { DefaultEventsMap } from '@socket.io/component-emitter'
+import { Emitter } from '@socket.io/component-emitter'
 
-export type SocketShape = Emitter
+// Match the shape socket.io-client's `Socket` exposes (it also extends this Emitter), so
+// `client()` and `createWebsocket()` can return either a real Socket or a CDPBrowserSocket.
+export type SocketShape = Emitter<DefaultEventsMap, DefaultEventsMap>
 
 type CDPSocketNamespaceKey = `cypressSocket-${string}`
 type CDPSendToServerNamespaceKey = `cypressSendToServer-${string}`
@@ -15,7 +18,7 @@ declare global {
   }
 }
 
-export class CDPBrowserSocket extends Emitter implements SocketShape {
+export class CDPBrowserSocket extends Emitter<DefaultEventsMap, DefaultEventsMap> implements SocketShape {
   private _namespace: string
 
   constructor (namespace: string) {
@@ -53,7 +56,7 @@ export class CDPBrowserSocket extends Emitter implements SocketShape {
     }, 0)
   }
 
-  // @ts-expect-error TODO: fix emit type
+  // @ts-expect-error - TODO: emit is async, so it returns a Promise where Emitter's emit returns this
   emit = async (event: string, ...args: any[]) => {
     // Generate a unique key for this event
     const uuid = uuidv4()
@@ -68,7 +71,10 @@ export class CDPBrowserSocket extends Emitter implements SocketShape {
     }
 
     await encode([event, uuid, args], this._namespace).then((encoded: any) => {
-      window[`cypressSendToServer-${this._namespace}`](JSON.stringify(encoded))
+      // Playwright-exposed bindings return a page-side promise that rejects when the
+      // page or context is torn down mid-send; swallow it so it doesn't surface as an
+      // unhandled rejection in the runner. CDP bindings return undefined synchronously.
+      Promise.resolve(window[`cypressSendToServer-${this._namespace}`](JSON.stringify(encoded))).catch(() => {})
     })
 
     return this

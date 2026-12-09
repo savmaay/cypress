@@ -15,7 +15,7 @@ vi.mock('fs-extra', async (importActual) => {
 
   return {
     default: {
-      // @ts-expect-error
+      // @ts-expect-error - importActual returns unknown, so .default is untyped
       ...actual.default,
       stat: vi.fn(),
     },
@@ -27,7 +27,7 @@ vi.mock('../../../lib/tasks/state', async (importActual) => {
 
   return {
     default: {
-      // @ts-expect-error
+      // @ts-expect-error - importActual returns unknown, so .default is untyped
       ...actual.default,
       getCacheDir: vi.fn(),
       getBinaryDir: vi.fn(),
@@ -41,7 +41,7 @@ vi.mock('../../../lib/util', async (importActual) => {
 
   return {
     default: {
-      // @ts-expect-error
+      // @ts-expect-error - importActual returns unknown, so .default is untyped
       ...actual.default,
       pkgVersion: vi.fn(),
     },
@@ -51,10 +51,10 @@ vi.mock('../../../lib/util', async (importActual) => {
 describe('lib/tasks/cache', () => {
   const createStdoutCapture = () => {
     const logs: string[] = []
-    // eslint-disable-next-line no-console
+
     const originalOut = process.stdout.write
 
-    vi.spyOn(process.stdout, 'write').mockImplementation((strOrBugger: string | Uint8Array<ArrayBufferLike>) => {
+    vi.spyOn(process.stdout, 'write').mockImplementation((strOrBugger: string | Uint8Array) => {
       logs.push(strOrBugger as string)
 
       return originalOut(strOrBugger)
@@ -81,6 +81,7 @@ describe('lib/tasks/cache', () => {
   afterEach(() => {
     globalThis.console = originalConsole // Restore original console
     chalk.level = previousChalkLevel
+    vi.restoreAllMocks()
   })
 
   beforeEach(async function () {
@@ -150,6 +151,34 @@ describe('lib/tasks/cache', () => {
       expect(exists).toEqual(false)
       expect(output()).toMatchSnapshot()
     })
+
+    it('removes the bundles/ subdir alongside binary version dirs', async function () {
+      mockfs.restore()
+      mockfs({
+        '/.cache/Cypress': {
+          '1.2.3': { 'Cypress': { 'file1': 'binary' } },
+          'bundles': {
+            'cy-prompt': {
+              'abc123': {
+                'manifest.json': '{}',
+                'server': { 'index.js': '// ...' },
+              },
+            },
+            'studio': {
+              'def456': {
+                'manifest.json': '{}',
+              },
+            },
+          },
+        },
+      })
+
+      vi.mocked(state.getCacheDir).mockReturnValue('/.cache/Cypress')
+
+      await cache.clear()
+
+      expect(await fs.pathExists('/.cache/Cypress')).toEqual(false)
+    })
   })
 
   describe('.prune', () => {
@@ -200,6 +229,122 @@ describe('lib/tasks/cache', () => {
       await cache.prune()
 
       expect(output()).toMatchSnapshot()
+    })
+
+    it('preserves the bundles/ subdir while pruning old binary versions', async function () {
+      mockfs.restore()
+      mockfs({
+        '/.cache/Cypress': {
+          '1.2.3': { 'Cypress': { 'file1': 'current' } },
+          '2.3.4': { 'Cypress.app': {} },
+          'bundles': {
+            'cy-prompt': {
+              'abc123': {
+                'manifest.json': '{}',
+                'server': { 'index.js': '// hi' },
+              },
+            },
+            'studio': {
+              'def456': {
+                'manifest.json': '{}',
+              },
+            },
+          },
+        },
+      })
+
+      vi.mocked(state.getCacheDir).mockReturnValue('/.cache/Cypress')
+      vi.mocked(util.pkgVersion).mockReturnValue('1.2.3')
+
+      await cache.prune()
+
+      // Old binary version is removed, current one and bundles/ survive
+      expect(await fs.pathExists('/.cache/Cypress/2.3.4')).toEqual(false)
+      expect(await fs.pathExists('/.cache/Cypress/1.2.3')).toEqual(true)
+      expect(await fs.pathExists('/.cache/Cypress/bundles/cy-prompt/abc123/manifest.json')).toEqual(true)
+      expect(await fs.pathExists('/.cache/Cypress/bundles/studio/def456/manifest.json')).toEqual(true)
+    })
+
+    it('prunes beta/prerelease binary dirs produced by getVersionDir()', async function () {
+      // state.getVersionDir() formats non-stable builds as
+      // `beta-<version>-<branch>-<sha>`, which is not a valid semver. These
+      // must still be pruned alongside other non-current binary versions.
+      mockfs.restore()
+      mockfs({
+        '/.cache/Cypress': {
+          '1.2.3': { 'Cypress': { 'file1': 'current' } },
+          'beta-15.0.0-feat-abc12345': { 'Cypress.app': {} },
+          'beta-14.5.0-fix-deadbeef': { 'Cypress.app': {} },
+          'bundles': {
+            'cy-prompt': { 'abc123': { 'manifest.json': '{}' } },
+          },
+        },
+      })
+
+      vi.mocked(state.getCacheDir).mockReturnValue('/.cache/Cypress')
+      vi.mocked(util.pkgVersion).mockReturnValue('1.2.3')
+
+      await cache.prune()
+
+      // Beta dirs are pruned; current binary and bundles/ survive
+      expect(await fs.pathExists('/.cache/Cypress/beta-15.0.0-feat-abc12345')).toEqual(false)
+      expect(await fs.pathExists('/.cache/Cypress/beta-14.5.0-fix-deadbeef')).toEqual(false)
+      expect(await fs.pathExists('/.cache/Cypress/1.2.3')).toEqual(true)
+      expect(await fs.pathExists('/.cache/Cypress/bundles/cy-prompt/abc123/manifest.json')).toEqual(true)
+    })
+
+    it('sweeps stale (dead-pid) session records while keeping live ones', async function () {
+      mockfs.restore()
+      mockfs({
+        '/.cache/Cypress': {
+          '1.2.3': { 'Cypress': { 'file1': 'current' } },
+          'sessions': {
+            [`${process.pid}.json`]: JSON.stringify({ pid: process.pid }),
+            '999999.json': JSON.stringify({ pid: 999999 }),
+            'notes.txt': 'not a record',
+          },
+        },
+      })
+
+      vi.mocked(state.getCacheDir).mockReturnValue('/.cache/Cypress')
+      vi.mocked(util.pkgVersion).mockReturnValue('1.2.3')
+
+      vi.spyOn(process, 'kill').mockImplementation(((pid: number) => {
+        if (pid === process.pid) {
+          return true
+        }
+
+        throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' })
+      }) as any)
+
+      await cache.prune()
+
+      expect(await fs.pathExists(`/.cache/Cypress/sessions/${process.pid}.json`)).toEqual(true)
+      expect(await fs.pathExists('/.cache/Cypress/sessions/999999.json')).toEqual(false)
+      expect(await fs.pathExists('/.cache/Cypress/sessions/notes.txt')).toEqual(true)
+      expect(await fs.pathExists('/.cache/Cypress/1.2.3')).toEqual(true)
+    })
+
+    it('preserves the sessions/ subdir while pruning old binary versions', async function () {
+      mockfs.restore()
+      mockfs({
+        '/.cache/Cypress': {
+          '1.2.3': { 'Cypress': { 'file1': 'current' } },
+          '2.3.4': { 'Cypress.app': {} },
+          'sessions': { [`${process.pid}.json`]: JSON.stringify({ pid: process.pid }) },
+        },
+      })
+
+      vi.mocked(state.getCacheDir).mockReturnValue('/.cache/Cypress')
+      vi.mocked(util.pkgVersion).mockReturnValue('1.2.3')
+
+      vi.spyOn(process, 'kill').mockReturnValue(true as any)
+
+      await cache.prune()
+
+      expect(await fs.pathExists('/.cache/Cypress/2.3.4')).toEqual(false)
+      expect(await fs.pathExists('/.cache/Cypress/1.2.3')).toEqual(true)
+      expect(await fs.pathExists('/.cache/Cypress/sessions')).toEqual(true)
     })
   })
 
@@ -263,6 +408,7 @@ describe('lib/tasks/cache', () => {
       })
 
       // the second binary has never been accessed
+      // @ts-expect-error mock arguments
       vi.mocked(fs.stat).mockResolvedValueOnce(undefined)
 
       await cache.list()
@@ -278,6 +424,7 @@ describe('lib/tasks/cache', () => {
       })
 
       // the second binary has never been accessed
+      // @ts-expect-error mock arguments
       vi.mocked(fs.stat).mockResolvedValueOnce(undefined)
 
       await cache.list(true)

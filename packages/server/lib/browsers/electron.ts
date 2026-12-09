@@ -4,7 +4,7 @@ import path from 'path'
 import Debug from 'debug'
 import menu from '../gui/menu'
 import * as Windows from '../gui/windows'
-import { CdpAutomation, screencastOpts } from './cdp_automation'
+import { CdpAutomation, screencastOpts } from './cdp-protocol/cdp_automation'
 import * as savedState from '../saved_state'
 import utils from './utils'
 import * as errors from '../errors'
@@ -17,7 +17,7 @@ import type { CDPSocketServer } from '@packages/socket'
 import memory from './memory'
 import { BrowserCriClient } from './browser-cri-client'
 import { getRemoteDebuggingPort } from '../util/electron-app'
-import type { CriClient } from './cri-client'
+import type { CriClient } from './cdp-protocol/cri-client'
 
 // TODO: unmix these two types
 type ElectronOpts = Windows.WindowOptions & BrowserLaunchOpts
@@ -36,6 +36,10 @@ const ELECTRON_DEBUG_EVENTS = [
 let instance: BrowserInstance | null = null
 let browserCriClient: BrowserCriClient | null = null
 
+// Outlives each spec's window, so the reset when the next spec launches can
+// clear the origins the previous spec's window requested.
+const storageOrigins = new Set<string>()
+
 const tryToCall = function (win, method) {
   try {
     if (!win.isDestroyed()) {
@@ -53,13 +57,13 @@ const tryToCall = function (win, method) {
 const _getAutomation = async function (win, options: BrowserLaunchOpts, parent) {
   if (!options.onError) throw new Error('Missing onError in electron#_launch')
 
-  const port = getRemoteDebuggingPort()
+  const port = await getRemoteDebuggingPort()
 
   if (!browserCriClient) {
     debug(`browser CRI is not set. Creating...`)
     browserCriClient = await BrowserCriClient.create({
       hosts: ['127.0.0.1'],
-      port,
+      port: Number(port),
       browserName: 'electron',
       onAsynchronousError: options.onError,
       onReconnect: () => {},
@@ -81,27 +85,67 @@ const _getAutomation = async function (win, options: BrowserLaunchOpts, parent) 
     win.destroy()
   }
 
-  const automation = await CdpAutomation.create(pageCriClient.send, pageCriClient.on, pageCriClient.off, sendClose, parent)
+  const automation = await CdpAutomation.create(pageCriClient.send, pageCriClient.on, pageCriClient.off, sendClose, parent, undefined, false, false, storageOrigins)
+
+  if (options.remoteAutScript) {
+    await automation.addRemoteAutScript(options.remoteAutScript)
+  }
+
+  const startCaptureScreencast = async () => {
+    if (options.isTextTerminal) {
+      await pageCriClient.send('Page.stopScreencast')
+    }
+
+    await pageCriClient.send('Page.startScreencast', screencastOpts())
+  }
+
+  const endCaptureScreencast = async () => {
+    await pageCriClient.send('Page.stopScreencast')
+
+    if (options.isTextTerminal) {
+      await startNoopScreencast(pageCriClient)
+    }
+  }
+
+  // A capture that outlives its cy.screenshot() timeout overlaps the failure screenshot, so the
+  // screencast is swapped once for all captures in flight rather than per capture.
+  let capturesInFlight = 0
+  let screencastSwap: Promise<unknown> = Promise.resolve()
+
+  const swapScreencast = (swap: () => Promise<void>) => {
+    screencastSwap = screencastSwap.catch(_.noop).then(swap)
+
+    return screencastSwap
+  }
 
   automation.onRequest = _.wrap(automation.onRequest, async (fn, message, data) => {
     switch (message) {
       case 'take:screenshot': {
-        // after upgrading to Electron 8, CDP screenshots can hang if a screencast is not also running
-        // workaround: start and stop screencasts between screenshots
-        // @see https://github.com/cypress-io/cypress/pull/6555#issuecomment-596747134
-        if (!options.videoApi) {
-          await pageCriClient.send('Page.startScreencast', screencastOpts())
-          const ret = await fn(message, data)
-
-          await pageCriClient.send('Page.stopScreencast')
-
-          return ret
+        if (options.videoApi) {
+          return fn(message, data)
         }
 
-        return fn(message, data)
+        // Page.captureScreenshot waits for a new frame, and on a page that isn't changing only a
+        // screencast with a real frame rate makes Electron produce one. The no-op screencast doesn't.
+        if (capturesInFlight++ === 0) {
+          swapScreencast(startCaptureScreencast).catch(_.noop)
+        }
+
+        try {
+          await screencastSwap
+
+          return await fn(message, data)
+        } finally {
+          if (--capturesInFlight === 0) {
+            await swapScreencast(endCaptureScreencast)
+          }
+        }
       }
       case 'focus:browser:window': {
-        win.show()
+        // A headless browser window is hidden on purpose
+        if (!options.browser.isHeadless) {
+          win.show()
+        }
 
         return
       }
@@ -140,20 +184,26 @@ async function handleVideo (handleVideoOptions: { pageCriClient: CriClient, cdpA
   if (videoApi) {
     await recordVideo(cdpAutomation, videoApi)
   } else if (options.isTextTerminal) {
-    // To prevent https://github.com/electron/electron/issues/45398, we start a dummy screen cast with a quality of 0
-    // and only capture every 2^32 - 1 frames without listening to any frames. This is effectively a no-op, but it
-    // prevents the issue from occurring.
-    await pageCriClient.send('Page.startScreencast', {
-      format: 'jpeg',
-      everyNthFrame: 2 ** 31 - 1,
-      quality: 0,
-    })
+    await startNoopScreencast(pageCriClient)
   }
+}
+
+// To prevent https://github.com/electron/electron/issues/45398, we start a dummy screen cast with a quality of 0
+// and only capture every 2^32 - 1 frames without listening to any frames. This is effectively a no-op, but it
+// prevents the issue from occurring.
+function startNoopScreencast (pageCriClient: CriClient) {
+  return pageCriClient.send('Page.startScreencast', {
+    format: 'jpeg',
+    everyNthFrame: 2 ** 31 - 1,
+    quality: 0,
+  })
 }
 
 export = {
   _defaultOptions (projectRoot: string | undefined, state: Preferences, options: BrowserLaunchOpts, automation: Automation): ElectronOpts {
-    const _this = this
+    // onNewWindow's own `this` is the window that opened the child, so it
+    // reaches this module through launchChild
+    const launchChild = (url: string, parent: BrowserWindow) => this._launchChild(url, parent, projectRoot, state, options, automation)
 
     const defaults: Windows.WindowOptions = {
       x: state.browserX || undefined,
@@ -180,6 +230,17 @@ export = {
       // causing screenshots/videos to be off by 1px
       resizable: !options.browser.isHeadless,
       async onCrashed () {
+        // Synchronously mark sibling CRI clients (which share the same targetId)
+        // as crashed. Each sibling has its own websocket and its own listener for
+        // Target.targetCrashed, but those listeners fire when Chromium happens
+        // to deliver the event on that connection — which can be after spec
+        // cleanup runs. Without this propagation, the protocol's `afterSpec`
+        // hook can call `cdpClient.send` on a crashed page and hang forever.
+        // See the chrome.ts handler for the analogous case.
+        browserCriClient?.currentlyAttachedProtocolTarget?.markCrashed()
+        browserCriClient?.currentlyAttachedCyPromptTarget?.markCrashed()
+        browserCriClient?.currentlyAttachedStudioTarget?.markCrashed()
+
         const err = errors.get('RENDERER_CRASHED', 'Electron')
 
         await memory.endProfiling()
@@ -197,6 +258,7 @@ export = {
         }
       },
       async onNewWindow (this: BrowserWindow, { url }) {
+        // eslint-disable-next-line @typescript-eslint/no-this-alias -- nulled once the window closes, which `this` can't be
         let _win: BrowserWindow | null = this
 
         _win.on('closed', () => {
@@ -206,7 +268,7 @@ export = {
         })
 
         try {
-          const child = await _this._launchChild(url, _win, projectRoot, state, options, automation)
+          const child = await launchChild(url, _win)
 
           // close child on parent close
           _win.on('close', () => {
@@ -268,7 +330,8 @@ export = {
       // in run mode, force new windows to automatically open with show: false
       // this prevents window.open inside of javascript client code to cause a new BrowserWindow instance to open
       // https://github.com/cypress-io/cypress/issues/123
-      show: !options.isTextTerminal,
+      // A headless browser's windows stay hidden in open mode too
+      show: !options.isTextTerminal && !options.browser.isHeadless,
     })
 
     const win = Windows.create(projectRoot, electronOptions)
@@ -286,6 +349,20 @@ export = {
       win.on(e, () => {
         debug('%s fired on the BrowserWindow %o', e, { browserWindowUrl: url })
       })
+    })
+
+    // When the page under test registers a `beforeunload` handler that requests a
+    // confirmation prompt (e.g. `window.onbeforeunload = () => 'msg'` or setting
+    // `event.returnValue`), Electron fires `will-prevent-unload` instead of showing
+    // the native panel. Cypress always proceeds with navigation during a test run,
+    // so we preventDefault here to dismiss the would-be prompt and allow the unload.
+    // Without this, the prompt is never answered, the page never unloads, and
+    // navigation hangs until pageLoadTimeout. This is scoped to the AUT/test
+    // browser windows (`_launch` runs for the main window and child windows) so
+    // the Cypress GUI window created via `Windows.create` is left untouched.
+    // @see https://github.com/cypress-io/cypress/issues/2118
+    win.webContents.on('will-prevent-unload', (event) => {
+      event.preventDefault()
     })
 
     let cdpAutomation
@@ -312,12 +389,10 @@ export = {
     }
 
     const setProxy = () => {
-      let ps
-
-      ps = options.proxyServer
+      const ps = options.proxyServer
 
       if (ps) {
-        return this._setProxy(win.webContents, ps)
+        return this._setProxy(win.webContents, ps, options.proxyBypassList)
       }
     }
 
@@ -339,12 +414,12 @@ export = {
         cdpSocketServer?.attachCDPClient(cdpAutomation),
         handleVideo({ pageCriClient, cdpAutomation, videoApi, options }),
         this._handleDownloads(win, options.downloadsFolder, automation),
-        utils.initializeCDP(pageCriClient, automation),
-        // Ensure to clear browser state in between runs. This is handled differently in browsers when we launch new tabs, but we don't have that concept in electron
-        // Note that we are omitting `file_systems` as it is very non-performant to clear:
-        // https://github.com/cypress-io/cypress/pull/32703
-        pageCriClient.send('Storage.clearDataForOrigin', { origin: '*', storageTypes: 'cookies,indexeddb,local_storage,shader_cache,service_workers,cache_storage,interest_groups,shared_storage' }),
-        pageCriClient.send('Network.clearBrowserCache'),
+        utils.initializeCDP(pageCriClient, automation, options.useBrowserNetworkInterception),
+        // Ensure to clear browser state in between runs. This is handled differently in browsers when we launch new tabs, but we don't have that concept in electron.
+        // The session clear reaches every origin, including ones left by an earlier `cypress open`,
+        // but has no option for interest groups or shared storage, which the per-origin reset covers.
+        this._clearStorageData(win.webContents),
+        cdpAutomation.onRequest('reset:browser:state', undefined),
       ])
     }
 
@@ -353,9 +428,13 @@ export = {
 
     // Note that these calls have to happen before we load the page so that we don't miss out on any events that happen quickly
     if (cdpAutomation) {
-      // These calls need to happen prior to loading the URL so we can be sure to get the frames as they come in
-      await cdpAutomation._handlePausedRequests(browserCriClient?.currentlyAttachedTarget)
-      cdpAutomation._listenForFrameTreeChanges(browserCriClient?.currentlyAttachedTarget)
+      const pageCriClient = browserCriClient?.currentlyAttachedTarget
+
+      if (pageCriClient) {
+        // These calls need to happen prior to loading the URL so we can be sure to get the frames as they come in
+        await cdpAutomation._handlePausedRequests(pageCriClient)
+        cdpAutomation._listenForFrameTreeChanges(pageCriClient)
+      }
     }
 
     await win.loadURL(url)
@@ -427,6 +506,17 @@ export = {
     return webContents.session.clearCache()
   },
 
+  _clearStorageData (webContents) {
+    debug('clearing storage data')
+
+    // Clears every origin in the session, which Chrome's CDP no longer allows
+    // in one call. `filesystem` is left out because it is very slow to clear:
+    // https://github.com/cypress-io/cypress/pull/32703
+    return webContents.session.clearStorageData({
+      storages: ['cookies', 'indexdb', 'localstorage', 'shadercache', 'serviceworkers', 'cachestorage'],
+    })
+  },
+
   _getUserAgent (webContents) {
     const userAgent = webContents.session.getUserAgent()
 
@@ -445,18 +535,18 @@ export = {
     // In addition to the session, also set the user-agent optimistically through CDP. @see https://github.com/cypress-io/cypress/issues/23597
     browserCriClient?.currentlyAttachedTarget?.send('Network.setUserAgentOverride', {
       userAgent,
+    }).catch((error) => {
+      debug('failed to set user agent through CDP, relying on the session %o', { error })
     })
 
     return webContents.session.setUserAgent(userAgent)
   },
 
-  _setProxy (webContents, proxyServer) {
+  _setProxy (webContents, proxyServer, proxyBypassList?: string) {
     return webContents.session.setProxy({
       proxyRules: proxyServer,
-      // this should really only be necessary when
-      // running Chromium versions >= 72
-      // https://github.com/cypress-io/cypress/issues/1872
-      proxyBypassRules: '<-loopback>',
+      // without any rules, Chromium's implicit rules keep loopback off the proxy
+      ...(proxyBypassList ? { proxyBypassRules: proxyBypassList } : {}),
     })
   },
 
@@ -477,6 +567,10 @@ export = {
       browserCriClient?.close(options.gracefulShutdown).catch(() => {})
       browserCriClient = null
     }
+  },
+
+  markBrowserCrashed () {
+    browserCriClient?.markCrashed()
   },
 
   connectToNewSpec (browser: Browser, options: ElectronOpts, automation: Automation) {

@@ -6,17 +6,20 @@ body:
       value: |
         Have a question? 👉 [Ask in chat](https://on.cypress.io/chat) or [start a new discussion](https://github.com/cypress-io/cypress/discussions).
 
-        Prior to logging a memory issue, please make sure you are running the latest version of Cypress and have enabled [`experimentalMemoryManagement`](https://on.cypress.io/experiments) for Chromium-based browsers (introduced in Cypress 12.4.0). 
+        Prior to logging a memory issue, please make sure you are running the latest version of Cypress and that memory management is enabled for Chromium-based browsers. On Cypress 16 and later this is on by default via [`manageBrowserMemory`](https://docs.cypress.io/app/references/configuration), so check that you have not set it to `false`. On earlier versions, enable [`experimentalMemoryManagement`](https://on.cypress.io/experiments) (introduced in Cypress 12.4.0).
 
         If you are running in `cypress open` mode, you can also try lowering [`numTestsKeptInMemory`](https://docs.cypress.io/guides/references/configuration#Options) in your config file.
 
         If you are still experiencing the issue, please fill out the following information.
+
+        > **Reproduction required.** Issues without a working reproduction are difficult to investigate and may be closed. Please provide a fork of [cypress-test-tiny](https://github.com/cypress-io/cypress-test-tiny) with a failing test, or clear steps to reproduce.
   - type: textarea
     id: reproduction
     attributes:
       label: Test code to reproduce
-      description: Please provide a failing test or repo we can run. You can fork [this repo](https://github.com/cypress-io/cypress-test-tiny), set up a failing test, then link to your fork. If you have never done this before, watch [this video](https://youtu.be/NnriKHmj5T8) for example.
-      placeholder: Here is my failing test code and the app code to run the tests on...
+      description: >
+        Provide a way to reproduce the issue. This can be a link to a fork of [cypress-test-tiny](https://github.com/cypress-io/cypress-test-tiny) with a failing test added, or clear steps to reproduce (e.g. shell commands or a minimal project setup). Keep it as small as possible — remove anything not needed to trigger the issue.
+      placeholder: Link to your fork of cypress-test-tiny, or steps to reproduce...
     validations:
       required: true
   - type: dropdown

@@ -5,6 +5,19 @@ import type { RunModeVideoApi } from './video'
 import type { ProtocolManagerShape } from './protocol'
 import type Protocol from 'devtools-protocol'
 import type { SupportedKey } from './automation'
+import type { RemoteAutScriptConfig } from './injection'
+
+export type CdpClientShape = {
+  send: (...args: any[]) => Promise<any>
+  on: (...args: any[]) => void
+  off: (...args: any[]) => void
+}
+
+// Releases a CdpFetchTransport attached to an extra-target (popup / `_blank`)
+// CDP session. Returned by OnExtraTargetCriClientReady.
+export type ExtraTargetDetach = () => Promise<void>
+
+export type OnExtraTargetCriClientReady = (client: CdpClientShape) => Promise<ExtraTargetDetach | undefined>
 
 /**
  * Interface for compiler error location information
@@ -79,12 +92,65 @@ export type BrowserLaunchOpts = {
   browsers: FoundBrowser[]
   browser: FoundBrowser & { isHeadless: boolean }
   url: string | undefined
-  proxyServer: string
+  proxyServer?: string
+  proxyBypassList?: string
   isTextTerminal: boolean
   onBrowserClose?: (...args: unknown[]) => void
   onBrowserOpen?: (...args: unknown[]) => void
   relaunchBrowser?: () => Promise<any>
   protocolManager?: ProtocolManagerShape
+  onPageCriClientReady?: (client: CdpClientShape, isAUTFrame?: (frameId: string) => Promise<boolean>, onAUTFrameNavigated?: (listener: (url: string) => void) => () => void) => Promise<void>
+  /**
+   * When the MITM proxy is disabled, called for each extra-target (popup /
+   * `_blank`) CDP session so the CDP Fetch runtime can attach shared request
+   * middleware. Returns an optional detach callback invoked when the target
+   * is destroyed. Absent when the MITM proxy is enabled (header-only continue).
+   */
+  onExtraTargetCriClientReady?: OnExtraTargetCriClientReady
+  // Only set when the MITM proxy is disabled: `hosts` is translated into
+  // browser-level resolver rules instead of the Node-side DNS remap.
+  hosts?: { [host: string]: string } | null
+  /**
+   * Whether this launch intercepts browser traffic in the browser itself (CDP
+   * Fetch) instead of the HTTP/1 MITM proxy. `forceHttp1` and the browser both
+   * decide it, so it is resolved once per launch (openProject.launch) and every
+   * consumer reads this rather than re-deriving it.
+   */
+  useBrowserNetworkInterception: boolean
+  /**
+   * Base64 SHA-256 SPKI fingerprints of the user's `trustedCertificates`, resolved once
+   * per launch. On the browser (CDP) network path these are passed via
+   * `--ignore-certificate-errors-spki-list` alongside the blanket ignore flag, so a
+   * declared cert's origin is genuinely trusted (and therefore cacheable) rather than
+   * merely tolerated.
+   */
+  trustedCertificateFingerprints?: string[]
+  /**
+   * `--host-resolver-rules` entries steering `clientCertificates` origins at the local mTLS
+   * bridge, which performs the handshake the browser cannot. Absent when no client
+   * certificate is configured.
+   */
+  mtlsHostResolverRules?: string
+  /**
+   * Whether to drop the persisted service worker and cache storage of the runner's
+   * origin and of every http(s) origin holding a service worker registration,
+   * ahead of each runner-document navigation on the browser network path — both
+   * at launch and when moving to the next spec. Resolved at launch from
+   * project-level `testIsolation`, because this runs before any spec code and so
+   * no suite-level override can be known yet.
+   */
+  shouldClearPersistedServiceWorkers?: boolean
+  // From the project config, since a per-test override can't change how the browser was launched
+  experimentalDriver?: boolean
+  // set with experimentalDriver: configures the script added to the main world of every frame
+  remoteAutScript?: RemoteAutScriptConfig
+  /**
+   * Source evaluated in each service worker while it is paused for the debugger,
+   * ahead of its own script, on the browser network path. It replaces rewriting
+   * the script body there, so the stored script matches what the origin serves
+   * and Chrome's update checks do not see a changed script.
+   */
+  serviceWorkerInstrumentation?: string
 } & Partial<OpenProjectLaunchOpts> // TODO: remove the `Partial` here by making it impossible for openProject.launch to be called w/o OpenProjectLaunchOpts
 & Pick<ReceivedCypressOptions, 'userAgent' | 'proxyUrl' | 'socketIoRoute' | 'chromeWebSecurity' | 'downloadsFolder' | 'experimentalModifyObstructiveThirdPartyCode' | 'experimentalWebKitSupport'>
 
@@ -94,6 +160,7 @@ export interface LaunchArgs {
   _: [string] // Cypress App binary location
   config: Record<string, unknown>
   cwd: string
+  emitWhenReady?: boolean
   browser?: string
   configFile?: string
   // Global mode is triggered by CLI via `--global` or when there is no `projectRoot` (essentially when the Cypress Config file can't be found)
@@ -125,6 +192,89 @@ export interface KeyPressParams {
   key: SupportedKey
 }
 
+export interface RemoteAgentFrameOwner {
+  steps: unknown
+  selector: string
+}
+
+export interface RemoteAgentRequest {
+  method: string
+  context: unknown
+  args: unknown
+  // iframes to enter, outermost first, before calling `method`
+  frames?: RemoteAgentFrameOwner[]
+  // a tab the app opened to run in, instead of the AUT
+  tab?: { url?: string | { source: string, flags: string } }
+}
+
+// cy.visit's onBeforeLoad / onLoad, serialized to run in the AUT's own window
+export interface RemoteVisitCallbacks {
+  token: string
+  args: unknown
+  onBeforeLoad?: string
+  onLoad?: string
+}
+
+export interface RemoteVisitBeforeLoad extends RemoteVisitCallbacks {
+  // the AUT iframe's name, which scopes the preload script to the AUT's document
+  frameName: string
+}
+
+export interface RemoteVisitResult {
+  beforeLoadRan: boolean
+  error?: { phase: 'onBeforeLoad' | 'onLoad', name?: string, message: string, stack?: string }
+}
+
+export interface RemoteUncaughtException {
+  handlerType: 'error' | 'unhandledrejection'
+  error: { name?: string, message: string, stack?: string }
+}
+
+// what a cy.stub or cy.spy on the AUT's window does when the app calls it; `args` limits it to matching calls
+export type RemoteStubBehavior = { args?: unknown[] } & (
+  | { kind: 'returns' | 'resolves', value: unknown }
+  | { kind: 'throws' | 'rejects', error: { name?: string, message: string } }
+  // a function's source, run in the AUT
+  | { kind: 'callsFake', source: string }
+  | { kind: 'callThrough' }
+)
+
+export interface RemoteStubSpec {
+  id: string
+  type: 'spy' | 'stub'
+  // property path from the AUT's window, such as ['console', 'log']
+  path: string[]
+  behaviors: RemoteStubBehavior[]
+}
+
+export interface RemoteStubCall {
+  id: string
+  args: unknown[]
+  returned?: unknown
+}
+
+export interface RemoteDialog {
+  type: 'alert' | 'confirm' | 'prompt' | 'beforeunload'
+  message: string
+  accepted: boolean
+}
+
+// a navigation of the AUT frame: a document load starting or ending, or a URL change within the document
+export type RemoteNavigation =
+  | { event: 'started' }
+  | { event: 'stopped' }
+  | { event: 'withinDocument', source: 'hashchange' | 'history' }
+
+// a call into the experimental driver's AUT script: a cookie command for its document.cookie jar, or pausing its timers
+export type RemoteAutCall =
+  | { method: 'cookies', args: ['set:cookie', unknown] | ['clear:cookie', string, { domain?: string, path?: string } | null | undefined] | ['clear:cookies'] }
+  | { method: 'timers', args: ['pause', boolean] | ['reset'] }
+
+export interface RemoteClockDetails {
+  now: number
+  methods: string[]
+}
+
 export interface AutomationCommands {
   'take:screenshot': CommandSignature
   'get:cookies': CommandSignature
@@ -147,10 +297,28 @@ export interface AutomationCommands {
   'remote:debugger:protocol': CommandSignature
   'response:received': CommandSignature
   'key:press': CommandSignature<KeyPressParams, void>
+  'perform:user:gesture': CommandSignature<Record<string, never>, void>
   'get:aut:url': CommandSignature<void, string>
   'reload:aut:frame': CommandSignature<{ forceReload: boolean }, void>
   'navigate:aut:history': CommandSignature<{ historyNumber: number }, void>
   'get:aut:title': CommandSignature<void, string>
+  'remote:agent': CommandSignature<RemoteAgentRequest, unknown>
+  'remote:visit:before:load': CommandSignature<RemoteVisitBeforeLoad, void>
+  'remote:visit:on:load': CommandSignature<RemoteVisitCallbacks, RemoteVisitResult>
+  'remote:uncaught:exception': CommandSignature<RemoteUncaughtException, void>
+  'remote:window:before:load': CommandSignature<{ url: string }, void>
+  'remote:stub:add': CommandSignature<RemoteStubSpec, void>
+  'remote:stub:update': CommandSignature<Pick<RemoteStubSpec, 'id' | 'behaviors'>, void>
+  'remote:stubs:reset': CommandSignature<void, void>
+  'remote:stub:call': CommandSignature<RemoteStubCall, void>
+  'remote:dialog': CommandSignature<RemoteDialog, void>
+  'remote:navigation': CommandSignature<RemoteNavigation, void>
+  'remote:errors:flush': CommandSignature<Record<string, never>, void>
+  'remote:aut:call': CommandSignature<RemoteAutCall, void>
+  'remote:clock:install': CommandSignature<{ now?: number, methods?: string[] }, RemoteClockDetails>
+  'remote:clock:tick': CommandSignature<{ ms: number }, RemoteClockDetails>
+  'remote:clock:set:system:time': CommandSignature<{ now: number }, RemoteClockDetails>
+  'remote:clock:restore': CommandSignature<Record<string, never>, void>
 }
 
 export type OnRequestEvent = <T extends keyof AutomationCommands>(message: T, data: AutomationCommands[T]['dataType']) => Promise<AutomationCommands[T]['returnType']>
@@ -184,7 +352,7 @@ export interface OpenProjectLaunchOptions {
   // spec pattern to use when launching from CLI
   spec?: string
 
-  // Callback to reload the Desktop GUI when cypress.config.{js,ts,mjs,cjs} is changed.
+  // Callback to reload the Desktop GUI when cypress.config.{js,ts,mjs,cjs,mts,cts} is changed.
   onSettingsChanged?: false | (() => void)
   browsers?: FoundBrowser[]
 

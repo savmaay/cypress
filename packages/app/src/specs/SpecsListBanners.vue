@@ -3,56 +3,53 @@
     v-if="showSpecNotFound"
     v-model="showSpecNotFound"
     status="error"
-    :title="t('specPage.noSpecError.title')"
+    title="Spec not found"
     class="mb-[16px]"
     :icon="WarningIcon"
     dismissible
   >
     <p class="mb-[24px]">
-      {{ t('specPage.noSpecError.intro') }} <InlineCodeFragment variant="error">
+      There is no spec matching the following location: <InlineCodeFragment variant="error">
         {{ route.params.unrunnable }}
       </InlineCodeFragment>
     </p>
-    <p>{{ t('specPage.noSpecError.explainer') }}</p>
+    <p>It is possible that the file has been moved or deleted. Please choose from the list of specs below.</p>
   </Alert>
   <Alert
     v-else-if="showOffline"
     v-model="showOffline"
     data-cy="offline-alert"
     status="warning"
-    :title="t('specPage.offlineWarning.title')"
+    title="No internet connection"
     class="mb-[16px]"
     :icon="WarningIcon"
     dismissible
   >
     <p class="mb-[24px]">
-      {{ t('specPage.offlineWarning.explainer') }}
+      Please check your internet connection to resolve this issue. When your internet connection is fixed, we will automatically attempt to fetch the run metrics from Cypress Cloud.
     </p>
   </Alert>
   <Alert
     v-else-if="showFetchError"
     v-model="showFetchError"
     status="warning"
-    :title="t('specPage.fetchFailedWarning.title')"
+    title="Lost connection"
     class="mb-[16px]"
     :icon="WarningIcon"
     dismissible
   >
     <p>
-      {{ t('specPage.fetchFailedWarning.explainer1') }}
+      The request timed out or failed when trying to retrieve the recorded run metrics from Cypress Cloud. The information that you're seeing in the table below may be incomplete as a result.
     </p>
     <p>
-      <i18n-t
-        scope="global"
-        keypath="specPage.fetchFailedWarning.explainer2"
+      Please refresh the page to try again and visit our
+      <ExternalLink
+        href="https://www.cypressstatus.com"
+        class="font-medium text-indigo-500 contents group-hocus:text-indigo-600"
       >
-        <ExternalLink
-          href="https://www.cypressstatus.com"
-          class="font-medium text-indigo-500 contents group-hocus:text-indigo-600"
-        >
-          Status Page
-        </ExternalLink>
-      </i18n-t>
+        Status Page
+      </ExternalLink>
+      if this behavior continues.
     </p>
     <Button
       :prefix-icon="RefreshIcon"
@@ -60,7 +57,7 @@
       data-cy="refresh-button"
       @click="emit('refetchFailedCloudData')"
     >
-      {{ t('specPage.fetchFailedWarning.refreshButton') }}
+      Try again
     </Button>
   </Alert>
   <Alert
@@ -68,23 +65,20 @@
     v-model="showProjectNotFound"
     data-cy="project-not-found-alert"
     status="warning"
-    :title="t('runs.errors.notFound.title')"
+    title="Couldn't find your project"
     class="mb-[16px]"
     :icon="WarningIcon"
     dismissible
   >
     <p class="mb-[24px]">
-      <i18n-t
-        scope="global"
-        keypath="runs.errors.notFound.description"
+      We were unable to find an existing project matching the
+      <CodeTag
+        bg
+        class="bg-warning-100"
       >
-        <CodeTag
-          bg
-          class="bg-warning-100"
-        >
-          projectId: "{{ props.gql.currentProject?.projectId }}"
-        </CodeTag>
-      </i18n-t>
+        projectId: "{{ props.gql.currentProject?.projectId }}"
+      </CodeTag>
+      set in your Cypress config file. You can reconnect with an existing project or create a new project.
     </p>
     <Button
       :prefix-icon="ConnectIcon"
@@ -92,7 +86,7 @@
       data-cy="reconnect-button"
       @click="userProjectStatusStore.openLoginConnectModal({utmMedium: 'Tests Tab'})"
     >
-      {{ t('runs.errors.notFound.button') }}
+      Reconnect your project
     </Button>
   </Alert>
   <Alert
@@ -100,20 +94,26 @@
     v-model="showProjectRequestAccess"
     data-cy="project-request-access-alert"
     status="warning"
-    :title="t('specPage.unauthorizedBannerTitle')"
+    title="Request access to project"
     class="mb-[16px]"
     :icon="WarningIcon"
     dismissible
   >
     <p class="mb-[24px]">
-      {{ props.hasRequestedAccess ? t('runs.errors.unauthorizedRequested.description') : t('runs.errors.unauthorized.description') }}
+      {{ requestAccessDescription }}
     </p>
     <RequestAccessButton :gql="props.gql" />
   </Alert>
 
+  <CloudMessageBanner
+    v-else-if="activeCloudMessage"
+    :key="activeCloudMessage.id"
+    :has-banner-been-shown="hasCloudMessageBeenShown"
+    :message="activeCloudMessage"
+  />
   <component
     :is="bannerComponentToShow"
-    v-else-if="bannerComponentToShow"
+    v-else-if="cloudMessagesHaveResolved && bannerComponentToShow"
     :has-banner-been-shown="hasCurrentBannerBeenShown"
     :cohort-option="currentCohortOption.cohort"
     :framework="ctFramework"
@@ -125,7 +125,6 @@
 <script setup lang="ts">
 import Button from '@cy/components/Button.vue'
 import ExternalLink from '@cy/gql-components/ExternalLink.vue'
-import { useI18n } from '@cy/i18n'
 import Alert from '@packages/frontend-shared/src/components/Alert.vue'
 import CodeTag from '@packages/frontend-shared/src/components/CodeTag.vue'
 import InlineCodeFragment from '@packages/frontend-shared/src/components/InlineCodeFragment.vue'
@@ -136,16 +135,18 @@ import { useRoute } from 'vue-router'
 import { computed, reactive, ref, watch } from 'vue'
 import RequestAccessButton from './RequestAccessButton.vue'
 import { gql } from '@urql/vue'
-import { SpecsListBannersFragment, SpecsListBanners_CheckCloudOrgMembershipDocument } from '../generated/graphql'
-import { AllowedState, BannerIds } from '@packages/types'
-import { LoginBanner, ComponentTestingAvailableBanner, CreateOrganizationBanner, ConnectProjectBanner, RecordBanner } from './banners'
+import { SpecsListBanners_CheckCloudOrgMembershipDocument } from '../generated/graphql'
+import type { SpecsListBannersFragment } from '../generated/graphql'
+import { BannerIds } from '@packages/types'
+import type { AllowedState } from '@packages/types'
+import { LoginBanner, ComponentTestingAvailableBanner, CreateOrganizationBanner, ConnectProjectBanner, RecordBanner, CloudMessageBanner } from './banners'
 import { useUserProjectStatusStore } from '@packages/frontend-shared/src/store/user-project-status-store'
 import { usePromptManager } from '@packages/frontend-shared/src/gql-components/composables/usePromptManager'
-import { CohortConfig, CohortOption, useCohorts } from '@packages/frontend-shared/src/gql-components/composables/useCohorts'
+import { useCohorts } from '@packages/frontend-shared/src/gql-components/composables/useCohorts'
+import type { CohortConfig, CohortOption } from '@packages/frontend-shared/src/gql-components/composables/useCohorts'
 import { useSubscription } from '../graphql'
 
 const route = useRoute()
-const { t } = useI18n()
 const userProjectStatusStore = useUserProjectStatusStore()
 
 gql`
@@ -182,6 +183,42 @@ fragment SpecsListBanners on Query {
       name
     }
   }
+  cloudAppMessages {
+    id
+    enabled
+    priority
+    visualStyle
+    title
+    body
+    ctas {
+      id
+      text
+      href
+      style
+      utm {
+        content
+        term
+        id
+      }
+    }
+    dismissal {
+      scope
+    }
+    analytics {
+      campaign
+      category
+      utm {
+        content
+        term
+        id
+      }
+    }
+  }
+  localSettings {
+    preferences {
+      banners
+    }
+  }
 }
 `
 
@@ -212,6 +249,12 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   (e: 'refetchFailedCloudData'): void
 }>()
+
+const requestAccessDescription = computed(() => {
+  return props.hasRequestedAccess
+    ? 'The owner of this project has been notified of your request. We\'ll notify you via email when your access request has been granted.'
+    : 'This is a private project that you do not currently have access to. Please request access from the project owner in order to view the list of runs.'
+})
 
 useSubscription({ query: SpecsListBanners_CheckCloudOrgMembershipDocument })
 
@@ -271,15 +314,15 @@ type BannerCohortOptions = Partial<Record<BannerId, CohortOption[]>>
 const bannerCohortOptions: BannerCohortOptions = {
   [BannerIds.ACI_082022_LOGIN]: [
     // Campaign ended in v12.4.0, see GH issue #24472
-    { cohort: '', value: t('specPage.banners.login.content') },
+    { cohort: '', value: 'When you configure Cypress to record tests to Cypress Cloud, you\'ll see data from your latest recorded runs in the Cypress app. This increased visibility into your test history allows you to debug your tests faster and more effectively, all within your local workflow.' },
   ],
   [BannerIds.ACI_082022_CREATE_ORG]: [
     // Campaign ended in v12.4.0, see GH issue #24472
-    { cohort: '', value: t('specPage.banners.createOrganization.title') },
+    { cohort: '', value: 'Finish setting up Cypress Cloud' },
   ],
   [BannerIds.ACI_082022_CONNECT_PROJECT]: [
     // Campaign ended in v12.4.0, see GH issue #24472
-    { cohort: '', value: t('specPage.banners.connectProject.content') },
+    { cohort: '', value: 'Bring your recorded test results into your local development workflow to monitor, run, and fix tests all in the Cypress app.' },
   ],
 }
 
@@ -312,5 +355,57 @@ const ctFramework = computed(() => {
 })
 
 const ctBundler = computed(() => props.gql.wizard?.bundler?.name)
+
+const cloudMessageDismissalKey = (id: string) => `cloud:${id}` as const
+
+function getDismissalState (msg: NonNullable<SpecsListBannersFragment['cloudAppMessages']>[number]) {
+  if (msg.dismissal.scope === 'user') {
+    const globalBanners = props.gql.localSettings?.preferences?.banners as AllowedState['banners']
+
+    return globalBanners?.[cloudMessageDismissalKey(msg.id)]
+  }
+
+  const projectBanners = (props.gql.currentProject?.savedState as AllowedState)?.banners
+
+  return projectBanners?.[cloudMessageDismissalKey(msg.id)]
+}
+
+function isCloudMessageEligible (msg: NonNullable<SpecsListBannersFragment['cloudAppMessages']>[number]) {
+  if (!msg.enabled) {
+    return false
+  }
+
+  // `_disabled` is the E2E-test kill switch for all banners.
+  const projectBanners = (props.gql.currentProject?.savedState as AllowedState)?.banners
+
+  if (projectBanners?._disabled) {
+    return false
+  }
+
+  return !getDismissalState(msg)?.dismissed
+}
+
+// Gates onboarding banners until the cloud query resolves (undefined → loading).
+const cloudMessagesHaveResolved = computed(() => {
+  return props.gql.cloudAppMessages !== undefined
+})
+
+const activeCloudMessage = computed(() => {
+  const messages = props.gql.cloudAppMessages ?? []
+  const eligible = messages.filter((m): m is NonNullable<typeof m> => !!m && isCloudMessageEligible(m))
+  const sorted = [...eligible].sort((a, b) => b.priority - a.priority)
+
+  return sorted[0] ?? null
+})
+
+const hasCloudMessageBeenShown = computed(() => {
+  const msg = activeCloudMessage.value
+
+  if (!msg) {
+    return false
+  }
+
+  return !!getDismissalState(msg)?.lastShown
+})
 
 </script>

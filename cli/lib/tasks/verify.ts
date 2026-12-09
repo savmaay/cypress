@@ -1,18 +1,16 @@
 import _ from 'lodash'
 import chalk from 'chalk'
-import { Listr } from 'listr2'
+import { Listr, PRESET_TIMESTAMP } from 'listr2'
 import Debug from 'debug'
 import { stripIndent } from 'common-tags'
-import Bluebird from 'bluebird'
 import logSymbols from 'log-symbols'
-import path from 'path'
 import os from 'os'
-import verbose from '../VerboseRenderer'
 import { throwFormErrorText, errors } from '../errors'
 import util from '../util'
 import logger from '../logger'
 import xvfb from '../exec/xvfb'
 import state from './state'
+import { relativeToRepoRoot } from '../relative-to-repo-root'
 
 const debug = Debug('cypress:cli')
 
@@ -56,7 +54,15 @@ const checkExecutable = async (binaryDir: string): Promise<void> => {
 const runSmokeTest = (binaryDir: string, options: any): any => {
   let executable = state.getPathToExecutable(binaryDir)
 
-  const needsXvfb = xvfb.isNeeded()
+  const env: NodeJS.ProcessEnv = options.env ?? process.env
+
+  // The smoke test is run with the environment as it is when it runs, because starting
+  // Xvfb sets DISPLAY after this point, and execa adds that to what it is given. So a
+  // variable the caller took out has to be named with no value to stay out.
+  const removedFromEnv = _.mapValues(_.pickBy(process.env, (_value, key) => !(key in env)), () => undefined)
+  const changedInEnv = _.pickBy(env, (value, key) => process.env[key] !== value)
+
+  const needsXvfb = xvfb.isNeeded(env)
 
   debug('needs Xvfb?', needsXvfb)
 
@@ -76,9 +82,13 @@ const runSmokeTest = (binaryDir: string, options: any): any => {
 
     if (options.dev) {
       executable = 'node'
-      args.unshift(
-        path.resolve(__dirname, '..', '..', '..', 'scripts', 'start.js'),
-      )
+      const startScriptPath = relativeToRepoRoot('scripts/start.js')
+
+      if (!startScriptPath) {
+        throw new Error(`Cypress start script (scripts/start.js) not found in parent directory of ${__dirname}`)
+      }
+
+      args.unshift(startScriptPath)
     }
 
     const smokeTestCommand = `${executable} ${args.join(' ')}`
@@ -90,7 +100,8 @@ const runSmokeTest = (binaryDir: string, options: any): any => {
 
     const stdioOptions = _.extend({}, {
       env: {
-        ...process.env,
+        ...removedFromEnv,
+        ...changedInEnv,
         FORCE_COLOR: '0',
       },
       timeout: options.smokeTestTimeout,
@@ -121,7 +132,7 @@ const runSmokeTest = (binaryDir: string, options: any): any => {
     } catch (err: any) {
       debug('Smoke test failed:', err)
 
-      let errMessage = err.stderr || err.message
+      const errMessage = err.stderr || err.message
 
       debug('error message:', errMessage)
 
@@ -177,90 +188,68 @@ const runSmokeTest = (binaryDir: string, options: any): any => {
   return userFriendlySpawn(linuxWithDisplayEnv)
 }
 
-function testBinary (version: string, binaryDir: string, options: any): Promise<any> {
-  debug('running binary verification check', version)
+function logVersionMismatch (binaryVersion: string, binaryDir: string, packageVersion: string): void {
+  logger.log(`Found binary version ${chalk.green(binaryVersion)} installed in: ${chalk.cyan(binaryDir)}`)
+  logger.log()
+  logger.warn(stripIndent`
+
+
+  ${logSymbols.warning} Warning: Binary version ${chalk.green(binaryVersion)} does not match the expected package version ${chalk.green(packageVersion)}
+
+    These versions may not work properly together.
+  `)
+
+  logger.log()
+}
+
+async function verifyBinary (installedVersion: string, binaryDir: string, options: any): Promise<void> {
+  debug('running binary verification check', installedVersion)
 
   // if running from 'cypress verify', don't print this message
   if (!options.force) {
     logger.log(stripIndent`
-    It looks like this is your first time using Cypress: ${chalk.cyan(version)}
+    It looks like this is your first time using Cypress: ${chalk.cyan(installedVersion)}
     `)
   }
 
   logger.log()
 
-  // if we are running in CI then use
-  // the verbose renderer else use
-  // the default
-  let renderer = util.isCi() ? verbose : 'default'
+  const verifyTaskRunner = new Listr([{
+    title: util.titleize('Verifying Cypress can run', chalk.gray(binaryDir)),
+    task: async (ctx, task) => {
+      debug('clearing out the verified version')
 
-  // NOTE: under test we set the listr renderer to 'silent' in order to get deterministic snapshots
-  if (logger.logLevel() === 'silent' || options.listrRenderer) renderer = 'silent'
+      await state.clearBinaryStateAsync(binaryDir)
 
-  const rendererOptions = {
-    renderer,
-  }
+      await runSmokeTest(binaryDir, options)
 
-  const tasks = new Listr([
-    {
-      title: util.titleize('Verifying Cypress can run', chalk.gray(binaryDir)),
-      task: async (ctx: any, task: any) => {
-        debug('clearing out the verified version')
+      debug('write verified: true')
 
-        await state.clearBinaryStateAsync(binaryDir)
+      await state.writeBinaryVerifiedAsync(true, binaryDir)
 
-        await Promise.all([
-          runSmokeTest(binaryDir, options),
-          Bluebird.delay(1500), // good user experience
-        ])
-
-        debug('write verified: true')
-
-        await state.writeBinaryVerifiedAsync(true, binaryDir)
-
-        util.setTaskTitle(
-          task,
-          util.titleize(
-            chalk.green('Verified Cypress!'),
-            chalk.gray(binaryDir),
-          ),
-          rendererOptions.renderer as string,
-        )
-      },
+      task.title = util.titleize(
+        chalk.green('Verified Cypress!'),
+        chalk.gray(binaryDir),
+      )
     },
-  ] as any, rendererOptions as any)
+  }], {
+    // In CI we want timestamped, line-per-event output. Locally,
+    // the default in-place spinner is the better experience.
+    renderer: util.isCi() ? 'verbose' : 'default',
+    ...(util.isCi() && { rendererOptions: { timestamp: PRESET_TIMESTAMP } }),
+    silentRendererCondition: () => logger.logLevel() === 'silent',
+  })
 
-  return tasks.run()
-}
+  await verifyTaskRunner.run()
 
-const maybeVerify = async (installedVersion: string, binaryDir: string, options: any): Promise<void> => {
-  const isVerified = await state.getBinaryVerifiedAsync(binaryDir)
-
-  debug('is Verified ?', isVerified)
-
-  let shouldVerify = !isVerified
-
-  // force verify if options.force
-  if (options.force) {
-    debug('force verify')
-    shouldVerify = true
-  }
-
-  if (shouldVerify) {
-    await testBinary(installedVersion, binaryDir, options)
-
-    if (options.welcomeMessage) {
-      logger.log()
-      logger.log('Opening Cypress...')
-    }
+  if (options.welcomeMessage) {
+    logger.log()
+    logger.log('Opening Cypress...')
   }
 }
 
 export const start = async (options: any = {}): Promise<void> => {
-  debug('verifying Cypress app')
-
-  const packageVersion = util.pkgVersion()
-  let binaryDir = state.getBinaryDir(packageVersion)
+  debug('verifying Cypress app with options %j', _.omit(options, 'env'))
 
   _.defaults(options, {
     dev: false,
@@ -275,6 +264,10 @@ export const start = async (options: any = {}): Promise<void> => {
 
     return Promise.resolve()
   }
+
+  const packageVersion = util.pkgVersion()
+
+  let binaryDir = state.getBinaryDir(packageVersion)
 
   if (options.dev) {
     return runSmokeTest('', options)
@@ -346,20 +339,18 @@ export const start = async (options: any = {}): Promise<void> => {
     if (binaryVersion !== packageVersion) {
       // warn if we installed with CYPRESS_INSTALL_BINARY or changed version
       // in the package.json
-      logger.log(`Found binary version ${chalk.green(binaryVersion)} installed in: ${chalk.cyan(binaryDir)}`)
-      logger.log()
-      logger.warn(stripIndent`
-
-
-      ${logSymbols.warning} Warning: Binary version ${chalk.green(binaryVersion)} does not match the expected package version ${chalk.green(packageVersion)}
-
-        These versions may not work properly together.
-      `)
-
-      logger.log()
+      logVersionMismatch(binaryVersion, binaryDir, packageVersion)
     }
 
-    await maybeVerify(binaryVersion, binaryDir, options)
+    const isVerified = options.force ?
+      false :
+      await state.getBinaryVerifiedAsync(binaryDir)
+
+    debug('is Verified ?', isVerified)
+
+    if (!isVerified) {
+      await verifyBinary(binaryVersion, binaryDir, options)
+    }
   } catch (err: any) {
     if (err.known) {
       throw err

@@ -6,14 +6,20 @@ import React, { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 
 import type { RunnablesErrorModel } from './runnables/runnable-error'
-import appStateDefault, { AppState } from './lib/app-state'
-import events, { Events, Runner } from './lib/events'
-import runnablesStore, { RunnablesStore } from './runnables/runnables-store'
-import scroller, { Scroller } from './lib/scroller'
-import statsStore, { StatsStore } from './header/stats-store'
+import type { AppState } from './lib/app-state'
+import appStateDefault from './lib/app-state'
+import type { Events, Runner } from './lib/events'
+import events from './lib/events'
+import type { RunnablesStore } from './runnables/runnables-store'
+import runnablesStore from './runnables/runnables-store'
+import type { Scroller } from './lib/scroller'
+import scroller from './lib/scroller'
+import type { StatsStore } from './header/stats-store'
+import statsStore from './header/stats-store'
 import shortcuts from './lib/shortcuts'
 
-import Header, { ReporterHeaderProps } from './header/header'
+import type { ReporterHeaderProps } from './header/header'
+import Header from './header/header'
 import Runnables from './runnables/runnables'
 import type { MobxRunnerStore } from '@packages/app/src/store/mobx-runner-store'
 
@@ -22,7 +28,7 @@ function usePrevious (value) {
 
   useEffect(() => {
     ref.current = value
-  }, [])
+  }, [value])
 
   return ref.current
 }
@@ -43,6 +49,7 @@ export interface BaseReporterProps {
   renderReporterHeader?: (props: ReporterHeaderProps) => JSX.Element
   studioEnabled: boolean
   runnerStore: MobxRunnerStore
+  codeEditorLineWrap?: boolean
 }
 
 export interface SingleReporterProps extends BaseReporterProps {
@@ -50,7 +57,7 @@ export interface SingleReporterProps extends BaseReporterProps {
 }
 
 // In React Class components (now deprecated), we used to use appState as a default prop. Now since defaultProps are not supported in functional components, we can use ES6 default params to accomplish the same thing
-const Reporter: React.FC<SingleReporterProps> = observer(({ appState = appStateDefault, runner, className, error, runMode = 'single', studioEnabled, autoScrollingEnabled, isSpecsListOpen, showFetchRequests, resetStatsOnSpecChange, renderReporterHeader = (props: ReporterHeaderProps) => <Header {...props} />, runnerStore }) => {
+const Reporter: React.FC<SingleReporterProps> = observer(({ appState = appStateDefault, runner, className, error, runMode = 'single', studioEnabled, autoScrollingEnabled, isSpecsListOpen, showFetchRequests, resetStatsOnSpecChange, renderReporterHeader = (props: ReporterHeaderProps) => <Header {...props} />, runnerStore, codeEditorLineWrap }) => {
   const previousSpecRunId = usePrevious(runnerStore.specRunId)
   const [isMounted, setIsMounted] = useState(false)
   const [isInitialized, setIsInitialized] = useState(false)
@@ -86,12 +93,17 @@ const Reporter: React.FC<SingleReporterProps> = observer(({ appState = appStateD
       appState.setShowFetchRequests(showFetchRequests ?? true)
     })()
 
+    action('set:code:editor:line:wrap', () => {
+      appState.setCodeEditorLineWrap(codeEditorLineWrap ?? false)
+    })()
+
     shortcuts.start()
     runnablesStore.setRunningSpec(runnerStore.spec.relative)
     // we need to know when the test is mounted for our reporter tests. see
     setIsMounted(true)
 
     return () => shortcuts.stop()
+  // eslint-disable-next-line @eslint-react/exhaustive-deps -- applies the initial props once, on mount
   }, [])
 
   useEffect(() => {
@@ -122,7 +134,6 @@ const Reporter: React.FC<SingleReporterProps> = observer(({ appState = appStateD
           spec={runnerStore.spec}
           statsStore={statsStore}
           studioEnabled={studioEnabled}
-          canSaveStudioLogs={runnerStore.canSaveStudioLogs}
         />
       }
     </div>

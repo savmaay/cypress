@@ -3,7 +3,7 @@ import Bluebird from 'bluebird'
 import debugModule from 'debug'
 import rp from '@cypress/request-promise'
 import * as url from 'url'
-import { agent, connect } from '@packages/network'
+import { agent, connect, shouldProxyForUrl } from '@packages/network'
 
 const debug = debugModule('cypress:server:ensure-url')
 
@@ -50,20 +50,21 @@ export const retryIsListening = (urlStr: string, options: RetryOptions) => {
 
 export const isListening = (urlStr: string) => {
   // takes a urlStr and verifies the hostname + port is listening
-  let { hostname, protocol, port } = url.parse(urlStr)
+  const parsedUrl = url.parse(urlStr)
+  const { hostname, protocol } = parsedUrl
+  let { port } = parsedUrl
 
   if (port == null) {
     port = protocol === 'https:' ? '443' : '80'
   }
 
-  if (process.env.HTTP_PROXY) {
-    // cannot make arbitrary connections behind a proxy, attempt HTTP/HTTPS
-    // For some reason, TypeScript gets confused by the "agent" parameter
-    // and required double ts-ignore to allow it on local machines and on CI
-    // @ts-ignore
+  if (process.env.HTTP_PROXY && shouldProxyForUrl(urlStr)) {
+    // cannot make arbitrary connections behind a proxy, attempt HTTP/HTTPS.
+    // urls excluded from the proxy via NO_PROXY (e.g. localhost, which is the
+    // component testing dev server and is in NO_PROXY by default) fall through
+    // to a direct connection below so we don't route them through the proxy.
     return rp({
       url: urlStr,
-      // @ts-ignore
       agent,
       proxy: null,
     })

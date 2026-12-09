@@ -4,10 +4,18 @@ import type { DataContext } from '../../src'
 import type { RequestPolicy } from '@urql/core'
 import assert from 'assert'
 import debugLib from 'debug'
-import { BREAK, OperationDefinitionNode, visit } from 'graphql'
+import { BREAK, visit } from 'graphql'
+import type { OperationDefinitionNode } from 'graphql'
 import { remoteSchema } from './remoteSchema'
 
 const debug = debugLib('cypress:graphql:remoteSchemaWrapped')
+
+// Cloud fields that bypass the unauthenticated short-circuit in executeRemoteGraphQL.
+const PUBLIC_CLOUD_FIELDS = new Set<string>(['cloudAppMessages'])
+
+const COMMERCIAL_RECOMMENDATIONS_DISABLED = (): boolean => {
+  return process.env.CYPRESS_COMMERCIAL_RECOMMENDATIONS === '0' || process.env.CYPRESS_COMMERCIAL_RECOMMENDATIONS === 'false'
+}
 
 export interface RemoteExecutionRoot {
   requestPolicy?: RequestPolicy
@@ -39,6 +47,12 @@ export const remoteSchemaWrapped = wrapSchema<DataContext>({
     assert(obj.context?.cloud, 'Cannot execute without a DataContext')
     assert(info, 'Cannot execute without GraphQLResolveInfo')
 
+    if (info.fieldName === 'cloudAppMessages' && COMMERCIAL_RECOMMENDATIONS_DISABLED()) {
+      debug('cloudAppMessages disabled via CYPRESS_COMMERCIAL_RECOMMENDATIONS env var; returning empty')
+
+      return { data: { cloudAppMessages: [] } }
+    }
+
     const operationName = obj.context.cloud.makeOperationName(info)
     const requestPolicy = ((obj.rootValue ?? {}) as RemoteExecutionRoot).requestPolicy ?? 'cache-first'
 
@@ -64,6 +78,7 @@ export const remoteSchemaWrapped = wrapSchema<DataContext>({
       operationType: obj.operationType ?? 'query',
       operationDoc,
       operationVariables: obj.variables,
+      allowUnauthenticated: PUBLIC_CLOUD_FIELDS.has(info.fieldName),
       // When we respond eagerly with a result, but receive an updated value
       // for the query, we can "push" the data down using the pushFragment subscription
       onUpdatedResult (result) {

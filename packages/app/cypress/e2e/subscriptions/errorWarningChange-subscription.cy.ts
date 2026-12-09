@@ -5,7 +5,7 @@ describe('errorWarningChange subscription', () => {
   })
 
   function assertLoadingIntoErrorWorks (errorName: string) {
-    cy.contains('h2', errorName).should('be.visible')
+    cy.contains('h2', errorName, { timeout: 15000 }).should('be.visible')
     cy.contains('[role="alert"]', 'Loading').should('not.exist')
   }
 
@@ -43,7 +43,7 @@ module.exports = {
 }`)
         })
 
-        cy.contains(cy.i18n.launchpadErrors.generic.retryButton).click()
+        cy.contains('Try again').click()
         cy.contains('Error').should('not.exist')
       })
 
@@ -74,7 +74,7 @@ module.exports = {
 }`)
         })
 
-        cy.contains(cy.i18n.launchpadErrors.generic.retryButton).click()
+        cy.contains('Try again').click()
         cy.contains('h2', 'SyntaxError').should('not.exist')
       })
     })

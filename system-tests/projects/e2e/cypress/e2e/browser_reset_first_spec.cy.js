@@ -1,5 +1,5 @@
 /* eslint-disable
-    mocha/no-global-tests,
+    mocha/no-top-level-tests,
     no-undef
 */
 const req = (win) => {
@@ -17,22 +17,26 @@ const req = (win) => {
   })
 }
 
+// Opening a database writes its files to disk, which slows down sharply on a
+// busy CI machine, so these steps get a longer timeout than the default.
+const indexedDBTimeout = 15000
+
 const indexedDB = (win) => {
   return new Promise((resolve, reject) => {
     const DBOpenRequest = win.indexedDB.open('toDoList', 1)
 
     DBOpenRequest.onupgradeneeded = (e) => {
-      console.log('on upgrade needed')
-      const db = e.target.result
+      e.target.result.createObjectStore('toDoList')
+    }
 
-      try {
-        db.createObjectStore('toDoList')
-      } catch (error) {
-        console.log(error)
-      }
-
+    // close the connection so it can't block the browser state reset
+    // from deleting the database
+    DBOpenRequest.onsuccess = (e) => {
+      e.target.result.close()
       resolve(win)
     }
+
+    DBOpenRequest.onerror = () => reject(DBOpenRequest.error)
   })
 }
 
@@ -40,9 +44,30 @@ const swReq = (win) => {
   return win.navigator?.serviceWorker?.ready.then(() => win)
 }
 
+const iframeIndexedDB = (query) => {
+  return (win) => {
+    return new Promise((resolve, reject) => {
+      const iframe = win.document.createElement('iframe')
+
+      win.addEventListener('message', function onMessage ({ data }) {
+        if (data?.type !== 'browser-reset-iframe') return
+
+        win.removeEventListener('message', onMessage)
+
+        return data.error ? reject(new Error(data.error)) : resolve(data.hasStore)
+      })
+
+      iframe.src = `http://localhost:1516/browser_reset_iframe.html${query}`
+      win.document.body.appendChild(iframe)
+    })
+  }
+}
+
 it('makes cached request', () => {
   cy.visit('http://localhost:1515/browser_reset.html')
   .then(req) // this creates the disk cache
-  .then(indexedDB) // this creates the indexedDB
+  .then({ timeout: indexedDBTimeout }, indexedDB) // this creates the indexedDB
   .then(swReq) // this creates the service worker
+  .then({ timeout: indexedDBTimeout }, iframeIndexedDB('?write')) // this creates an indexedDB on an origin that is never visited
+  .should('be.true')
 })

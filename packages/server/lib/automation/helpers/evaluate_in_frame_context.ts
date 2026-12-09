@@ -1,5 +1,5 @@
 import type { Protocol } from 'devtools-protocol'
-import type { SendDebuggerCommand } from '../../browsers/cdp_automation'
+import type { SendDebuggerCommand } from '../../browsers/cdp-protocol/cdp_automation'
 import Debug from 'debug'
 import { isError } from 'lodash'
 import type ProtocolMapping from 'devtools-protocol/types/protocol-mapping'
@@ -11,7 +11,8 @@ export async function evaluateInFrameContext (expression: string,
   contexts: Map<Protocol.Runtime.ExecutionContextId, Protocol.Runtime.ExecutionContextDescription>,
   frame: Protocol.Page.Frame): Promise<ProtocolMapping.Commands['Runtime.evaluate']['returnType']> {
   for (const [contextId, context] of contexts.entries()) {
-    if (context.auxData?.frameId === frame.id) {
+    // skip isolated worlds such as the experimental driver's agent; they don't see the page's globals
+    if (context.auxData?.frameId === frame.id && context.auxData?.isDefault !== false) {
       try {
         return await send('Runtime.evaluate', {
           expression,

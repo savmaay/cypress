@@ -1,10 +1,11 @@
-import sinon, { SinonSpy, SinonStub } from 'sinon'
+import type { SinonSpy, SinonStub } from 'sinon'
+import sinon from 'sinon'
 
 import events from '../../../src/lib/events'
-import { AppState } from '../../../src/lib/app-state'
-import { RunnablesStore } from '../../../src/runnables/runnables-store'
-import { Scroller } from '../../../src/lib/scroller'
-import { StatsStore } from '../../../src/header/stats-store'
+import type { AppState } from '../../../src/lib/app-state'
+import type { RunnablesStore } from '../../../src/runnables/runnables-store'
+import type { Scroller } from '../../../src/lib/scroller'
+import type { StatsStore } from '../../../src/header/stats-store'
 
 interface RunnerStub {
   on: SinonSpy
@@ -355,11 +356,13 @@ describe('events', () => {
       appState.autoScrollingUserPref = false
       appState.isSpecsListOpen = true
       appState.showFetchRequests = false
+      appState.codeEditorLineWrap = false
       events.emit('save:state')
       expect(runner.emit).to.have.been.calledWith('save:state', {
         autoScrollingEnabled: false,
         isSpecsListOpen: true,
         showFetchRequests: false,
+        codeEditorLineWrap: false,
       })
     })
 
@@ -373,19 +376,9 @@ describe('events', () => {
       expect(runner.emit).to.have.been.calledWith('studio:init:suite', { suiteId: 'suite id', entrySource: undefined })
     })
 
-    it('emits studio:remove:command with command id on studio:remove:command', () => {
-      events.emit('studio:remove:command', 'command id')
-      expect(runner.emit).to.have.been.calledWith('studio:remove:command', 'command id')
-    })
-
     it('emits studio:cancel on studio:cancel', () => {
       events.emit('studio:cancel')
       expect(runner.emit).to.have.been.calledWith('studio:cancel')
-    })
-
-    it('emits studio:save on studio:save', () => {
-      events.emit('studio:save')
-      expect(runner.emit).to.have.been.calledWith('studio:save')
     })
   })
 })

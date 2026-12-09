@@ -1,5 +1,6 @@
 import type { FoundBrowser, Editor, AllowedState, AllModeOptions, TestingType, BrowserStatus, PACKAGE_MANAGERS, AuthStateName, StudioLifecycleManagerShape, CyPromptLifecycleManagerShape, Maybe } from '@packages/types'
-import { WizardBundler, CT_FRAMEWORKS, resolveComponentFrameworkDefinition, ErroredFramework } from '@packages/scaffold-config'
+import { CT_FRAMEWORKS, resolveComponentFrameworkDefinition } from '@packages/scaffold-config'
+import type { WizardBundler, ErroredFramework } from '@packages/scaffold-config'
 import type { NexusGenObjects } from '../gen/nxs.gen'
 // tslint:disable-next-line no-implicit-dependencies - electron dep needs to be defined
 import type { App, BrowserWindow } from 'electron'
@@ -14,6 +15,7 @@ export interface AuthenticatedUserShape {
   name?: string
   email?: string
   authToken?: string
+  projectSlug?: string
 }
 
 export interface ProjectShape {
@@ -31,10 +33,11 @@ interface ServersDataShape {
   gqlServer?: Maybe<Server>
   gqlServerPort?: Maybe<number>
   gqlSocketServer?: Maybe<SocketIONamespace>
-}
-
-export interface DevStateShape {
-  refreshState: null | string
+  /**
+   * graphql-ws `useServer` dispose — must run before `gqlServer.destroy()` so
+   * protocol clients close before the HTTP server tears down sockets.
+   */
+  gqlGraphqlWsDispose?: Maybe<() => Promise<void>>
 }
 
 interface LocalSettingsDataShape {
@@ -48,7 +51,6 @@ interface AppDataShape {
   browsers: ReadonlyArray<FoundBrowser> | null
   projects: ProjectShape[]
   nodePath: Maybe<string>
-  nodeVersion: Maybe<string>
   browserStatus: BrowserStatus
   browserUserAgent: string | null
   relaunchBrowser: boolean
@@ -108,7 +110,6 @@ export interface CoreDataShape {
   servers: ServersDataShape
   hasInitializedMode: 'run' | 'open' | null
   cloudGraphQLError: ErrorWrapperSource | null
-  dev: DevStateShape
   localSettings: LocalSettingsDataShape
   app: AppDataShape
   currentProject: string | null
@@ -132,6 +133,7 @@ export interface CoreDataShape {
   studioLifecycleManager?: StudioLifecycleManagerShape
   cyPromptLifecycleManager?: CyPromptLifecycleManagerShape
   currentRecordingInfo: RecordingInfo
+  autoProvisionedProjectId: string | null
 }
 
 /**
@@ -147,15 +149,11 @@ export function makeCoreData (modeOptions: Partial<AllModeOptions> = {}): CoreDa
     allBrowsers: null,
     hasInitializedMode: null,
     cloudGraphQLError: null,
-    dev: {
-      refreshState: null,
-    },
     app: {
       isGlobalMode: Boolean(modeOptions.global),
       browsers: null,
       projects: [],
       nodePath: modeOptions.userNodePath,
-      nodeVersion: modeOptions.userNodeVersion,
       browserStatus: 'closed',
       browserUserAgent: null,
       relaunchBrowser: false,
@@ -199,6 +197,7 @@ export function makeCoreData (modeOptions: Partial<AllModeOptions> = {}): CoreDa
     didBrowserPreviouslyHaveUnexpectedExit: false,
     studioLifecycleManager: undefined,
     currentRecordingInfo: {},
+    autoProvisionedProjectId: null,
   }
 
   async function machineId (): Promise<string | null> {

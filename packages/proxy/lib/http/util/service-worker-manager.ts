@@ -1,9 +1,13 @@
 import Debug from 'debug'
-import pDefer from 'p-defer'
 import type { BrowserPreRequest } from '../../types'
 import type Protocol from 'devtools-protocol'
 
 const debug = Debug('cypress:proxy:service-worker-manager')
+
+// How long to wait for the service worker fetch event to determine whether the
+// service worker controls a request before falling back to treating the
+// request as uncontrolled.
+const isControlledByServiceWorkerTimeoutMs = 250
 
 type ServiceWorkerRegistration = {
   registrationId: string
@@ -88,7 +92,7 @@ export class ServiceWorkerManager {
   private serviceWorkerRegistrations: Map<string, ServiceWorkerRegistration> = new Map<string, ServiceWorkerRegistration>()
   private pendingInitiators: Map<string, string> = new Map<string, string>()
   private pendingControlledUrls: Map<string, string[]> = new Map<string, string[]>()
-  private pendingPotentiallyControlledRequests: Map<string, pDefer.DeferredPromise<boolean>[]> = new Map<string, pDefer.DeferredPromise<boolean>[]>()
+  private pendingPotentiallyControlledRequests: Map<string, PromiseWithResolvers<boolean>[]> = new Map<string, PromiseWithResolvers<boolean>[]>()
   private pendingServiceWorkerFetches: Map<string, boolean[]> = new Map<string, boolean[]>()
 
   /**
@@ -251,7 +255,7 @@ export class ServiceWorkerManager {
         try {
           isControlled = await this.isURLControlledByServiceWorker(browserPreRequest)
         } catch (e) {
-          debug('timed out checking if pre-request is controlled by service worker: %o', { url: browserPreRequest.url, requestId: browserPreRequest.requestId })
+          debug('no service worker fetch event received within %dms; treating the request as not controlled by a service worker: %o', isControlledByServiceWorkerTimeoutMs, { url: browserPreRequest.url, requestId: browserPreRequest.requestId })
         }
 
         if (isControlled) {
@@ -376,7 +380,7 @@ export class ServiceWorkerManager {
       this.pendingPotentiallyControlledRequests.set(url, promises)
     }
 
-    const deferred = pDefer<boolean>()
+    const deferred = Promise.withResolvers<boolean>()
 
     promises.push(deferred)
     debug('adding pending controlled request promise: %o', { url, requestId: browserPreRequest.requestId })
@@ -385,7 +389,7 @@ export class ServiceWorkerManager {
     // race the deferred promise with a timeout to prevent the pre-request from hanging indefinitely
     const racingPromises = Promise.race([
       deferred.promise,
-      new Promise<boolean>((_resolve, reject) => timer = setTimeout(reject, 250)),
+      new Promise<boolean>((_resolve, reject) => timer = setTimeout(reject, isControlledByServiceWorkerTimeoutMs)),
     ]).finally(() => clearTimeout(timer))
 
     return racingPromises
